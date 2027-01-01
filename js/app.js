@@ -1,0 +1,1484 @@
+(() => {
+  const STORAGE_KEY = "contiEditorAutoSave.v1";
+  const THEME_KEY = "contiEditorTheme";
+  const SBI_KEY = "contiEditorSbi";
+  const CHEER_KEY = "contiEditorCheer";
+  const PX_PER_MM = 400 / 148;
+  const MIN_W = 180, MAX_W = 2400, MIN_H = 180, MAX_H = 3200;
+  const PRESETS = {
+    A6: { w: Math.round(105 * PX_PER_MM), h: Math.round(148 * PX_PER_MM) },
+    A5: { w: 400, h: 565 },
+    B5: { w: 491, h: 694 },
+    A4: { w: Math.round(210 * PX_PER_MM), h: Math.round(297 * PX_PER_MM) },
+    B4: { w: Math.round(257 * PX_PER_MM), h: Math.round(364 * PX_PER_MM) },
+    square: { w: 500, h: 500 },
+  };
+
+  const state = {
+    projects: [],
+    activeProjId: null,
+    activeChapId: null,
+    pages: [],
+    mode: "conti",
+    unit: "px",
+    zoom: "fit",
+    zoomValue: 1,
+    scalePanels: true,
+    globalSize: { preset: "A5", w: 400, h: 565 },
+    firstPageMode: "single",
+    binding: "left",
+    showCutNumbers: false,
+    activePanel: null,
+    lastPageId: null,
+    copied: null,
+    undo: [],
+    redo: [],
+    restoring: false,
+    memoProjId: null,
+    charEdit: null,
+    sbi: { src: "", scale: 100, align: "center" },
+    cheer: { enabled: false, messages: ["오늘도 한 컷씩!"] },
+    autoSaveTimer: null,
+    z: 10,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+  const escapeHtml = (t) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const escapeAttr = (t) => escapeHtml(t).replace(/"/g, "&quot;");
+
+  function toast(msg, type = "") {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = type ? `show ${type}` : "show";
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { el.className = ""; }, 2200);
+  }
+
+  function currentProject() { return state.projects.find((p) => p.id === state.activeProjId); }
+  function currentChapter() {
+    const p = currentProject();
+    return p ? p.chapters.find((c) => c.id === state.activeChapId) : null;
+  }
+
+  function effectiveSize() {
+    const p = currentProject();
+    if (p && p.pageSize) return p.pageSize;
+    return state.globalSize;
+  }
+
+  function pxToUnit(px) {
+    return state.unit === "mm" ? Math.round((px / PX_PER_MM) * 10) / 10 : Math.round(px);
+  }
+  function unitToPx(v) {
+    const n = Number(v) || 0;
+    return state.unit === "mm" ? Math.round(n * PX_PER_MM) : Math.round(n);
+  }
+
+  function detectPreset(w, h) {
+    for (const [name, d] of Object.entries(PRESETS)) {
+      if (Math.abs(d.w - w) <= 2 && Math.abs(d.h - h) <= 2) return name;
+    }
+    return "custom";
+  }
+
+  function applySizeVars() {
+    const size = effectiveSize();
+    document.documentElement.style.setProperty("--page-w", size.w);
+    document.documentElement.style.setProperty("--page-h", size.h);
+    updateScale();
+    syncSizeInputs();
+    document.querySelectorAll(".page-size-label").forEach((el) => {
+      el.textContent = `${size.w}×${size.h}`;
+    });
+  }
+
+  function syncSizeInputs() {
+    const size = effectiveSize();
+    $("pagePresetSelect").value = size.preset || detectPreset(size.w, size.h);
+    $("pageWidthInput").value = pxToUnit(size.w);
+    $("pageHeightInput").value = pxToUnit(size.h);
+    $("pageUnitSelect").value = state.unit;
+    $("chkScalePanels").checked = state.scalePanels;
+  }
+
+  function updateScale() {
+    const size = effectiveSize();
+    const ws = $("workspace");
+    const main = $("main-content");
+    let availableW = (main ? main.clientWidth : window.innerWidth) - 40;
+    if (ws && ws.clientWidth > 0) {
+      const st = getComputedStyle(ws);
+      availableW = ws.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
+    }
+    let scale;
+    if (state.zoom === "fit") {
+      const mobile = window.innerWidth <= 860;
+      scale = mobile ? Math.min(1.15, availableW / size.w) : Math.min(1.15, availableW / (size.w * 2 + 6));
+      scale = Math.max(0.28, scale);
+      $("zoomVal").textContent = "맞춤";
+    } else {
+      scale = state.zoomValue;
+      $("zoomVal").textContent = Math.round(scale * 100) + "%";
+    }
+    state.zoomValue = scale;
+    document.documentElement.style.setProperty("--page-scale", scale);
+  }
+
+  function currentScale() {
+    return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-scale")) || 1;
+  }
+
+  function formatPanelText(t) {
+    let s = escapeHtml(t);
+    s = s.replace(/#([^#\n]+)#/g, '<span style="font-size:1.15em;font-weight:700;font-style:italic;">$1</span>');
+    s = s.replace(/\*([^*\n]+)\*/g, "<strong>$1</strong>");
+    s = s.replace(/_([^_\n]+)_/g, "<u>$1</u>");
+    s = s.replace(/\/([^/\n]+)\//g, "<em>$1</em>");
+    return s.replace(/\n/g, "<br>");
+  }
+
+  function parseHex(hex) {
+    const h = (hex || "#000000").replace("#", "");
+    return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16) };
+  }
+  function nameColor(hex) {
+    const { r, g, b } = parseHex(hex);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const f = lum > 0.5 ? 0.45 : 1.7;
+    return `rgb(${Math.min(255, Math.round(r * f))},${Math.min(255, Math.round(g * f))},${Math.min(255, Math.round(b * f))})`;
+  }
+  function highlightBg(hex) {
+    const { r, g, b } = parseHex(hex);
+    return `rgba(${r},${g},${b},0.22)`;
+  }
+
+  function emptyPanel(offset = 0) {
+    return {
+      id: uid(),
+      top: 10 + offset, left: 10 + offset, width: 240, height: 280, zIndex: ++state.z,
+      type: "", scene: "", action: "", notes: "", isSaved: false, dynamicItems: [],
+    };
+  }
+
+  function snapshot() {
+    if (state.restoring) return;
+    persistLiveChapter();
+    const snap = JSON.stringify(serializeAll());
+    if (state.undo.length && state.undo[state.undo.length - 1] === snap) return;
+    state.undo.push(snap);
+    if (state.undo.length > 40) state.undo.shift();
+    state.redo = [];
+  }
+
+  function undo() {
+    if (!state.undo.length) return toast("더 이상 취소할 수 없습니다.");
+    persistLiveChapter();
+    state.redo.push(JSON.stringify(serializeAll()));
+    loadAll(JSON.parse(state.undo.pop()), true);
+    toast("실행 취소");
+  }
+  function redo() {
+    if (!state.redo.length) return toast("더 이상 되돌릴 수 없습니다.");
+    persistLiveChapter();
+    state.undo.push(JSON.stringify(serializeAll()));
+    loadAll(JSON.parse(state.redo.pop()), true);
+    toast("다시 실행");
+  }
+
+  function scheduleAutoSave() {
+    const badge = $("autosaveBadge");
+    badge.textContent = "저장 중...";
+    clearTimeout(state.autoSaveTimer);
+    state.autoSaveTimer = setTimeout(() => {
+      try {
+        persistLiveChapter();
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeAll()));
+        const now = new Date();
+        badge.textContent = `자동 저장됨 ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      } catch {
+        badge.textContent = "저장 실패";
+      }
+    }, 900);
+    if ($("dialoguePanel").classList.contains("open")) renderDialogueList();
+  }
+
+  function syncPanelsFromDom() {
+    document.querySelectorAll(".page-wrapper").forEach((wrap) => {
+      const page = state.pages.find((p) => p.id === wrap.dataset.pageId);
+      if (!page) return;
+      wrap.querySelectorAll(".panel").forEach((el) => {
+        const panel = page.panels.find((p) => p.id === el.dataset.panelId);
+        if (!panel) return;
+        Object.assign(panel, readPanelDom(el), {
+          isSaved: panel.isSaved || el.querySelector(".view-mode").style.display === "flex",
+        });
+      });
+    });
+  }
+
+  function persistLiveChapter() {
+    const ch = currentChapter();
+    if (!ch) return;
+    if (state.mode === "scenario") readScenarioDom();
+    else syncPanelsFromDom();
+    ch.pages = state.pages.map((page) => ({ id: page.id, panels: page.panels.map(clonePanel) }));
+    ch.binding = $("bindingSelect").value;
+    ch.firstPageMode = $("firstPageSelect").value;
+  }
+
+  function clonePanel(p) {
+    return JSON.parse(JSON.stringify(p));
+  }
+
+  function serializeAll() {
+    persistLiveChapter();
+    return {
+      version: 2,
+      activeProjId: state.activeProjId,
+      activeChapId: state.activeChapId,
+      themeColor: localStorage.getItem(THEME_KEY),
+      unit: state.unit,
+      scalePanels: state.scalePanels,
+      globalSize: state.globalSize,
+      showCutNumbers: state.showCutNumbers,
+      cheerState: state.cheer,
+      projects: state.projects.map((p) => ({
+        id: p.id, name: p.name, pageSize: p.pageSize, binding: p.binding,
+        characters: p.characters, memo: p.memo, collapsed: p.collapsed,
+        chapters: p.chapters.map((c) => ({
+          id: c.id, name: c.name, binding: c.binding, firstPageMode: c.firstPageMode, pages: c.pages,
+        })),
+      })),
+    };
+  }
+
+  function normalizeImportedSize(raw, fallback) {
+    if (!raw) return null;
+    if (raw === "A5") return { preset: "A5", ...PRESETS.A5 };
+    if (raw === "B5") return { preset: "B5", ...PRESETS.B5 };
+    if (typeof raw === "object" && raw.w && raw.h) {
+      return { preset: raw.preset || detectPreset(raw.w, raw.h), w: raw.w, h: raw.h };
+    }
+    return fallback || null;
+  }
+
+  function loadAll(data, silent) {
+    state.restoring = true;
+    try {
+      if (data.themeColor) applyTheme(data.themeColor);
+      if (data.cheerState) state.cheer = { enabled: false, messages: [], ...data.cheerState };
+      if (data.unit) state.unit = data.unit;
+      if (typeof data.scalePanels === "boolean") state.scalePanels = data.scalePanels;
+      if (data.globalSize) state.globalSize = normalizeImportedSize(data.globalSize, PRESETS.A5) || { preset: "A5", ...PRESETS.A5 };
+      else if (data.pageSize === "B5") state.globalSize = { preset: "B5", ...PRESETS.B5 };
+      state.showCutNumbers = !!data.showCutNumbers;
+      $("chkCutNumbers").checked = state.showCutNumbers;
+      state.projects = (data.projects || []).map((p) => ({
+        id: p.id, name: p.name,
+        pageSize: normalizeImportedSize(p.pageSize),
+        binding: p.binding || null,
+        characters: p.characters || [],
+        memo: p.memo || "",
+        collapsed: !!p.collapsed,
+        chapters: (p.chapters || []).map((c) => ({
+          id: c.id, name: c.name,
+          binding: c.binding || "left",
+          firstPageMode: c.firstPageMode || "single",
+          pages: (c.pages || []).map((pg) => ({
+            id: pg.id || uid(),
+            panels: (pg.panels || []).map((pd) => ({
+              id: pd.id || uid(),
+              top: parseFloat(pd.top) || 10,
+              left: parseFloat(pd.left) || 10,
+              width: parseFloat(pd.width) || 240,
+              height: parseFloat(pd.height) || 280,
+              zIndex: parseFloat(pd.zIndex) || 10,
+              type: pd.type || "",
+              scene: pd.scene || "",
+              action: pd.action || "",
+              notes: pd.notes || "",
+              isSaved: !!pd.isSaved,
+              dynamicItems: pd.dynamicItems || [],
+            })),
+          })),
+        })),
+      }));
+      const proj = state.projects.find((p) => p.id === data.activeProjId) || state.projects[0];
+      const chap = proj && (proj.chapters.find((c) => c.id === data.activeChapId) || proj.chapters[0]);
+      if (proj && chap) switchContext(proj.id, chap.id, true);
+      else addProject("새 프로젝트");
+      if (!silent) toast("데이터를 불러왔습니다.", "success");
+    } finally {
+      state.restoring = false;
+    }
+  }
+
+  function addProject(name = "새 프로젝트") {
+    if (state.projects.length) snapshot();
+    persistLiveChapter();
+    const proj = { id: uid(), name, pageSize: null, binding: null, characters: [], memo: "", collapsed: false, chapters: [] };
+    state.projects.push(proj);
+    addChapter(proj.id, "1화", true);
+  }
+
+  function addChapter(projId, name, skipSnap) {
+    const proj = state.projects.find((p) => p.id === projId);
+    if (!proj) return;
+    if (!skipSnap && proj.chapters.length) snapshot();
+    persistLiveChapter();
+    const chap = {
+      id: uid(),
+      name: name || `${proj.chapters.length + 1}화`,
+      binding: "left",
+      firstPageMode: "single",
+      pages: [1, 2, 3].map(() => ({ id: uid(), panels: [] })),
+    };
+    proj.chapters.push(chap);
+    switchContext(proj.id, chap.id, true);
+  }
+
+  function switchContext(projId, chapId, silent) {
+    if (!silent) persistLiveChapter();
+    const proj = state.projects.find((p) => p.id === projId);
+    const chap = proj && proj.chapters.find((c) => c.id === chapId);
+    if (!proj || !chap) return;
+    state.activeProjId = proj.id;
+    state.activeChapId = chap.id;
+    state.pages = (chap.pages && chap.pages.length ? chap.pages : [{ id: uid(), panels: [] }]).map((pg) => ({
+      id: pg.id || uid(),
+      panels: (pg.panels || []).map(clonePanel),
+    }));
+    $("bindingSelect").value = proj.binding || chap.binding || "left";
+    $("firstPageSelect").value = chap.firstPageMode || "single";
+    $("current-chapter-title").textContent = `— ${proj.name} / ${chap.name}`;
+    applySizeVars();
+    renderSidebar();
+    renderPages();
+    if (state.mode === "scenario") renderScenario();
+    scheduleAutoSave();
+  }
+
+  function renderSidebar() {
+    const tree = $("sidebar-scroll");
+    tree.innerHTML = "";
+    state.projects.forEach((proj) => {
+      const box = document.createElement("div");
+      box.className = "project-folder" + (proj.collapsed ? " collapsed" : "");
+      const size = proj.pageSize;
+      const badge = size ? `${size.w}×${size.h}` : "";
+      box.innerHTML = `
+        <div class="project-header">
+          <span class="proj-name-text">${proj.collapsed ? "▸" : "▾"} ${escapeHtml(proj.name)}</span>
+          <div class="proj-options-wrap">
+            ${badge ? `<span class="proj-custom-badge">${badge}</span>` : ""}
+            <button class="ctrl-btn-mini" data-add-chap="${proj.id}">＋</button>
+            <button class="ctrl-btn-mini" data-proj-menu="${proj.id}">⋮</button>
+            <div class="proj-dropdown" id="proj-menu-${proj.id}">
+              <button data-rename-proj="${proj.id}">이름 수정</button>
+              <button data-memo-proj="${proj.id}">메모</button>
+              <div class="proj-size-row">
+                <span>쪽 크기</span>
+                <select data-proj-preset="${proj.id}">
+                  <option value="global" ${!proj.pageSize ? "selected" : ""}>전역 기본값</option>
+                  ${Object.keys(PRESETS).map((k) => `<option value="${k}" ${proj.pageSize && proj.pageSize.preset === k ? "selected" : ""}>${k === "square" ? "정사각" : k}</option>`).join("")}
+                  <option value="custom" ${proj.pageSize && proj.pageSize.preset === "custom" ? "selected" : ""}>사용자 지정</option>
+                </select>
+                <div style="display:flex;gap:4px;">
+                  <input type="number" data-proj-w="${proj.id}" value="${proj.pageSize ? proj.pageSize.w : ""}" placeholder="가로 px" ${proj.pageSize ? "" : "disabled"}>
+                  <input type="number" data-proj-h="${proj.id}" value="${proj.pageSize ? proj.pageSize.h : ""}" placeholder="세로 px" ${proj.pageSize ? "" : "disabled"}>
+                </div>
+              </div>
+              <div class="proj-bind-row">
+                <span>철 방향</span>
+                <select data-proj-bind="${proj.id}">
+                  <option value="global" ${!proj.binding ? "selected" : ""}>전역 기본값</option>
+                  <option value="left" ${proj.binding === "left" ? "selected" : ""}>좌철</option>
+                  <option value="right" ${proj.binding === "right" ? "selected" : ""}>우철</option>
+                </select>
+              </div>
+              <button data-del-proj="${proj.id}">삭제</button>
+            </div>
+          </div>
+        </div>
+        <div class="proj-body"></div>`;
+      const body = box.querySelector(".proj-body");
+      const list = document.createElement("div");
+      list.className = "chapter-list";
+      proj.chapters.forEach((chap) => {
+        const item = document.createElement("div");
+        item.className = "chapter-item" + (proj.id === state.activeProjId && chap.id === state.activeChapId ? " active" : "");
+        item.innerHTML = `<span class="chap-name-text">${escapeHtml(chap.name)}</span>
+          <div class="proj-options-wrap">
+            <button class="ctrl-btn-mini" data-chap-menu="${proj.id}:${chap.id}">⋮</button>
+            <div class="proj-dropdown" id="chap-menu-${proj.id}-${chap.id}">
+              <button data-rename-chap="${proj.id}:${chap.id}">이름 수정</button>
+              <button data-del-chap="${proj.id}:${chap.id}">삭제</button>
+            </div>
+          </div>`;
+        item.querySelector(".chap-name-text").onclick = () => switchContext(proj.id, chap.id);
+        list.appendChild(item);
+      });
+      body.appendChild(list);
+      const chars = proj.characters || [];
+      const charBox = document.createElement("div");
+      charBox.className = "char-section";
+      charBox.innerHTML = `<div class="char-section-header">인물 (${chars.length})</div><div class="char-section-body ${proj._charOpen ? "open" : ""}"></div>`;
+      const charBody = charBox.querySelector(".char-section-body");
+      chars.forEach((ch) => {
+        const row = document.createElement("div");
+        row.className = "char-row";
+        row.innerHTML = `<div class="char-color-dot" style="background:${ch.color}"></div><span class="char-name">${escapeHtml(ch.name)}</span>
+          <button class="char-edit-btn" data-edit-char="${proj.id}:${ch.id}">수정</button>
+          <button class="char-del-btn" data-del-char="${proj.id}:${ch.id}">✕</button>`;
+        charBody.appendChild(row);
+      });
+      const addBtn = document.createElement("button");
+      addBtn.className = "add-char-btn";
+      addBtn.textContent = "＋ 인물 추가";
+      addBtn.onclick = () => openCharModal(proj.id);
+      charBody.appendChild(addBtn);
+      charBox.querySelector(".char-section-header").onclick = () => {
+        proj._charOpen = !proj._charOpen;
+        charBody.classList.toggle("open", proj._charOpen);
+      };
+      body.appendChild(charBox);
+      box.querySelector(".proj-name-text").onclick = () => {
+        proj.collapsed = !proj.collapsed;
+        renderSidebar();
+        scheduleAutoSave();
+      };
+      tree.appendChild(box);
+    });
+  }
+
+  function renderPages() {
+    if (state.mode === "conti") syncPanelsFromDom();
+    const ws = $("workspace");
+    const binding = currentProject()?.binding || $("bindingSelect").value;
+    const first = $("firstPageSelect").value;
+    ws.innerHTML = "";
+    ws.dataset.binding = binding;
+    const pages = state.pages;
+    let idx = 0;
+    const spreads = [];
+    if (first === "single" && pages.length) { spreads.push([pages[0]]); idx = 1; }
+    while (idx < pages.length) {
+      if (idx + 1 < pages.length) { spreads.push([pages[idx], pages[idx + 1]]); idx += 2; }
+      else { spreads.push([pages[idx]]); idx++; }
+    }
+    spreads.forEach((pair) => {
+      const spread = document.createElement("div");
+      spread.className = "spread";
+      const ordered = binding === "right" && pair.length === 2 ? [pair[1], pair[0]] : pair;
+      ordered.forEach((page) => spread.appendChild(renderPage(page)));
+      ws.appendChild(spread);
+    });
+    $("pageCountInput").value = pages.length;
+    updateCutNumbers();
+    applySizeVars();
+  }
+
+  function pageNumber(page) {
+    return state.pages.findIndex((p) => p.id === page.id) + 1;
+  }
+
+  function renderPage(page) {
+    const wrap = document.createElement("div");
+    wrap.className = "page-wrapper";
+    wrap.dataset.pageId = page.id;
+    wrap.innerHTML = `
+      <div class="page">
+        <div class="page-scaler">
+          <div class="page-size-label"></div>
+          <div class="panel-container"></div>
+        </div>
+        <div class="page-resize-handle" title="드래그하여 쪽 크기 조절"></div>
+      </div>
+      <div class="page-footer">
+        <div>
+          <button class="add-panel-btn" type="button">＋ 컷 추가</button>
+          <button class="insert-page-btn" type="button">↓ 쪽 삽입</button>
+        </div>
+        <div class="page-controls">
+          <span class="page-num"><strong>${pageNumber(page)}</strong> 쪽</span>
+          <button class="ctrl-btn" data-move="-1" type="button">◀</button>
+          <button class="ctrl-btn" data-move="1" type="button">▶</button>
+          <button class="ctrl-btn del-page-btn" type="button">삭제</button>
+        </div>
+      </div>`;
+    const container = wrap.querySelector(".panel-container");
+    page.panels.forEach((panel) => container.appendChild(renderPanel(page, panel)));
+    wrap.addEventListener("mousedown", () => { state.lastPageId = page.id; }, true);
+    wrap.querySelector(".add-panel-btn").onclick = () => addPanel(page.id);
+    wrap.querySelector(".insert-page-btn").onclick = () => insertAfter(page.id);
+    wrap.querySelector("[data-move='-1']").onclick = () => movePage(page.id, -1);
+    wrap.querySelector("[data-move='1']").onclick = () => movePage(page.id, 1);
+    wrap.querySelector(".del-page-btn").onclick = () => deletePage(page.id);
+    bindPageResize(wrap.querySelector(".page-resize-handle"));
+    return wrap;
+  }
+
+  function renderPanel(page, panel) {
+    const el = document.createElement("div");
+    el.className = "panel";
+    el.dataset.panelId = panel.id;
+    el.style.top = panel.top + "px";
+    el.style.left = panel.left + "px";
+    el.style.width = panel.width + "px";
+    el.style.height = panel.height + "px";
+    el.style.zIndex = panel.zIndex || 10;
+    el.innerHTML = `
+      <div class="cut-badge"></div>
+      <div class="panel-actions">
+        <button class="action-btn edit-btn" type="button">편집</button>
+        <button class="action-btn save-btn" type="button">저장</button>
+        <button class="action-btn delete-btn" type="button">삭제</button>
+      </div>
+      <div class="panel-body">
+        <div class="edit-mode">
+          <div class="form-group"><label>컷 종류</label>
+            <select class="input-type">
+              <option value="">일반 컷</option>
+              <option value="열린 컷">열린 컷</option>
+              <option value="회상 컷">회상 컷</option>
+              <option value="강조 컷">강조 컷</option>
+            </select>
+          </div>
+          <div class="form-group"><label>장면 (배경/상황)</label><textarea class="input-scene"></textarea></div>
+          <div class="form-group"><label>인물의 행동</label><textarea class="input-action"></textarea></div>
+          <div class="btn-group-dyn">
+            <button type="button" class="btn-dyn" data-add="dialogue">＋ 대사</button>
+            <button type="button" class="btn-dyn" data-add="sfx">＋ 효과음</button>
+          </div>
+          <div class="dynamic-list"></div>
+          <div class="form-group"><label>특이사항</label><input type="text" class="input-notes"></div>
+        </div>
+        <div class="view-mode"></div>
+      </div>`;
+    el.querySelector(".input-type").value = panel.type || "";
+    el.querySelector(".input-scene").value = panel.scene || "";
+    el.querySelector(".input-action").value = panel.action || "";
+    el.querySelector(".input-notes").value = panel.notes || "";
+    const list = el.querySelector(".dynamic-list");
+    (panel.dynamicItems || []).forEach((item) => list.appendChild(renderDynItem(item)));
+    applyCutType(el, panel.type);
+    if (panel.isSaved) showPanelView(el, page, panel);
+    else {
+      el.querySelector(".edit-btn").style.display = "none";
+      el.querySelector(".view-mode").style.display = "none";
+      el.querySelector(".edit-mode").style.display = "flex";
+    }
+    el.querySelector(".save-btn").onclick = (e) => { e.stopPropagation(); savePanelFromDom(page.id, panel.id, el); };
+    el.querySelector(".edit-btn").onclick = (e) => { e.stopPropagation(); editPanelDom(el); };
+    el.querySelector(".delete-btn").onclick = (e) => { e.stopPropagation(); removePanel(page.id, panel.id); };
+    el.querySelector("[data-add='dialogue']").onclick = () => list.appendChild(renderDynItem({ type: "dialogue", text: "", color: "#eff6ff" }));
+    el.querySelector("[data-add='sfx']").onclick = () => list.appendChild(renderDynItem({ type: "sfx", text: "", color: "#fff1f2" }));
+    el.querySelector(".input-type").onchange = (e) => applyCutType(el, e.target.value);
+    el.addEventListener("mousedown", (e) => startPanelDrag(e, el, page, panel));
+    const ro = new ResizeObserver(() => {
+      panel.width = el.offsetWidth;
+      panel.height = el.offsetHeight;
+    });
+    ro.observe(el);
+    return el;
+  }
+
+  function renderDynItem(item) {
+    const box = document.createElement("div");
+    box.className = "dynamic-item";
+    box.dataset.type = item.type;
+    const checks = item.type === "dialogue" ? `
+      <div class="dynitem-checks">
+        <label><input type="checkbox" class="is-narration" ${item.isNarration ? "checked" : ""}> 나레이션</label>
+        <label><input type="checkbox" class="is-thought" ${item.isThought ? "checked" : ""}> 생각</label>
+      </div>` : "";
+    const chars = currentProject()?.characters || [];
+    const charSel = item.type === "dialogue" && chars.length ? `
+      <select class="char-select">
+        <option value="">인물</option>
+        ${chars.map((c) => `<option value="${c.id}" ${item.charId === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+      </select>` : "";
+    box.innerHTML = `
+      <div class="dynitem-bar">
+        <label>${item.type === "dialogue" ? "대사" : "효과음"}</label>
+        ${checks}
+        <div class="dynitem-controls">
+          ${charSel}
+          <input type="color" class="color-picker" value="${item.color || (item.type === "dialogue" ? "#eff6ff" : "#fff1f2")}">
+          <button class="dynitem-del" type="button">✕</button>
+        </div>
+      </div>
+      <textarea placeholder="${item.type === "dialogue" ? "대사 입력" : "효과음 입력"}">${escapeHtml(item.text || "")}</textarea>`;
+    box.querySelector(".dynitem-del").onclick = () => box.remove();
+    const sel = box.querySelector(".char-select");
+    if (sel) sel.onchange = () => {
+      const ch = chars.find((c) => c.id === sel.value);
+      if (ch) box.querySelector(".color-picker").value = ch.color;
+    };
+    return box;
+  }
+
+  function readPanelDom(el) {
+    const items = [...el.querySelectorAll(".dynamic-item")].map((item) => ({
+      type: item.dataset.type,
+      text: item.querySelector("textarea").value,
+      color: item.querySelector(".color-picker").value,
+      isNarration: !!item.querySelector(".is-narration")?.checked,
+      isThought: !!item.querySelector(".is-thought")?.checked,
+      charId: item.querySelector(".char-select")?.value || "",
+    }));
+    return {
+      type: el.querySelector(".input-type").value,
+      scene: el.querySelector(".input-scene").value,
+      action: el.querySelector(".input-action").value,
+      notes: el.querySelector(".input-notes").value,
+      dynamicItems: items,
+      top: parseFloat(el.style.top) || 0,
+      left: parseFloat(el.style.left) || 0,
+      width: el.offsetWidth,
+      height: el.offsetHeight,
+    };
+  }
+
+  function findPanel(pageId, panelId) {
+    const page = state.pages.find((p) => p.id === pageId);
+    return page ? page.panels.find((p) => p.id === panelId) : null;
+  }
+
+  function savePanelFromDom(pageId, panelId, el) {
+    snapshot();
+    const panel = findPanel(pageId, panelId);
+    if (!panel) return;
+    Object.assign(panel, readPanelDom(el), { isSaved: true });
+    showPanelView(el, state.pages.find((p) => p.id === pageId), panel);
+    scheduleAutoSave();
+  }
+
+  function showPanelView(el, page, panel) {
+    const chars = currentProject()?.characters || [];
+    let html = "";
+    if (panel.scene) html += `<div class="view-item view-scene">${formatPanelText(panel.scene)}</div>`;
+    if (panel.action) html += `<div class="view-item view-action">${formatPanelText(panel.action)}</div>`;
+    const dyn = (panel.dynamicItems || []).filter((d) => (d.text || "").trim()).map((d) => {
+      if (d.type === "dialogue") {
+        const ch = chars.find((c) => c.id === d.charId);
+        const name = ch ? `<span class="view-char-name" style="color:${nameColor(ch.color)}">${escapeHtml(ch.name)}</span>` : "";
+        let body = formatPanelText(d.text);
+        if (d.isThought) body = "（" + body + "）";
+        else if (!d.isNarration) body = "“" + body + "”";
+        return `<div class="view-item view-dialogue" data-copy="${escapeAttr(d.text)}" style="border-left-color:${d.color};${d.isNarration || d.isThought ? "font-style:italic;" : ""}">${name}<span style="background:${highlightBg(d.color)}">${body}</span></div>`;
+      }
+      return `<div class="view-item view-sfx" data-copy="${escapeAttr(d.text)}" style="border-left-color:${d.color}">${formatPanelText(d.text)}</div>`;
+    }).join("");
+    if (dyn) html += (html ? `<div class="view-divider"></div>` : "") + dyn;
+    if (panel.notes) html += `<div class="view-item view-notes">* ${formatPanelText(panel.notes)}</div>`;
+    if (!html) html = `<div class="view-item view-empty">내용 없음</div>`;
+    el.querySelector(".view-mode").innerHTML = html;
+    el.querySelector(".view-mode").style.display = "flex";
+    el.querySelector(".edit-mode").style.display = "none";
+    el.querySelector(".save-btn").style.display = "none";
+    el.querySelector(".edit-btn").style.display = "inline-block";
+    el.querySelectorAll("[data-copy]").forEach((n) => {
+      n.onclick = async (e) => {
+        e.stopPropagation();
+        try { await navigator.clipboard.writeText(n.dataset.copy); toast("복사했습니다."); } catch { toast("복사에 실패했습니다.", "error"); }
+      };
+    });
+  }
+
+  function editPanelDom(el) {
+    el.querySelector(".edit-mode").style.display = "flex";
+    el.querySelector(".view-mode").style.display = "none";
+    el.querySelector(".edit-btn").style.display = "none";
+    el.querySelector(".save-btn").style.display = "inline-block";
+  }
+
+  function applyCutType(el, val) {
+    const badge = el.querySelector(".cut-badge");
+    el.classList.remove("type-open", "type-flashback", "type-emphasis");
+    if (!val) { badge.style.display = "none"; return; }
+    badge.textContent = val;
+    badge.style.display = "block";
+    if (val === "열린 컷") el.classList.add("type-open");
+    if (val === "회상 컷") el.classList.add("type-flashback");
+    if (val === "강조 컷") el.classList.add("type-emphasis");
+  }
+
+  function addPanel(pageId) {
+    snapshot();
+    const page = state.pages.find((p) => p.id === pageId);
+    if (!page) return;
+    const offset = (page.panels.length * 18) % 80;
+    page.panels.push(emptyPanel(offset));
+    renderPages();
+    scheduleAutoSave();
+  }
+
+  function removePanel(pageId, panelId) {
+    snapshot();
+    const page = state.pages.find((p) => p.id === pageId);
+    if (!page) return;
+    page.panels = page.panels.filter((p) => p.id !== panelId);
+    renderPages();
+    scheduleAutoSave();
+  }
+
+  function startPanelDrag(e, el, page, panel) {
+    const tag = e.target.tagName.toLowerCase();
+    if (["button", "input", "select", "textarea"].includes(tag)) return;
+    const rect = el.getBoundingClientRect();
+    if (e.clientX > rect.right - 18 && e.clientY > rect.bottom - 18) return;
+    document.querySelectorAll(".panel-selected").forEach((n) => n.classList.remove("panel-selected"));
+    el.classList.add("panel-selected");
+    state.activePanel = { pageId: page.id, panelId: panel.id };
+    state.lastPageId = page.id;
+    panel.zIndex = ++state.z;
+    el.style.zIndex = panel.zIndex;
+    const scale = currentScale();
+    let x = e.clientX, y = e.clientY;
+    const move = (ev) => {
+      const dx = (ev.clientX - x) / scale;
+      const dy = (ev.clientY - y) / scale;
+      x = ev.clientX; y = ev.clientY;
+      panel.left += dx; panel.top += dy;
+      el.style.left = panel.left + "px";
+      el.style.top = panel.top + "px";
+    };
+    const up = () => {
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+      scheduleAutoSave();
+    };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  }
+
+  function addPages(count) {
+    snapshot();
+    for (let i = 0; i < count; i++) state.pages.push({ id: uid(), panels: [] });
+    renderPages();
+    scheduleAutoSave();
+  }
+  function insertAfter(pageId) {
+    snapshot();
+    const i = state.pages.findIndex((p) => p.id === pageId);
+    state.pages.splice(i + 1, 0, { id: uid(), panels: [] });
+    renderPages();
+    scheduleAutoSave();
+  }
+  function setPageCount(val) {
+    const target = clamp(parseInt(val, 10) || 1, 1, 200);
+    const current = state.pages.length;
+    if (target === current) return;
+    if (target > current) {
+      snapshot();
+      while (state.pages.length < target) state.pages.push({ id: uid(), panels: [] });
+    } else if (confirm(`마지막 ${current - target}쪽을 삭제할까요?`)) {
+      snapshot();
+      state.pages.splice(target);
+    } else {
+      $("pageCountInput").value = current;
+      return;
+    }
+    renderPages();
+    scheduleAutoSave();
+  }
+  function movePage(pageId, dir) {
+    const i = state.pages.findIndex((p) => p.id === pageId);
+    const j = i + dir;
+    if (j < 0 || j >= state.pages.length) return;
+    snapshot();
+    [state.pages[i], state.pages[j]] = [state.pages[j], state.pages[i]];
+    renderPages();
+    scheduleAutoSave();
+  }
+  function deletePage(pageId) {
+    if (state.pages.length <= 1) return toast("최소 1쪽이 필요합니다.", "error");
+    if (!confirm("이 쪽을 삭제할까요?")) return;
+    snapshot();
+    state.pages = state.pages.filter((p) => p.id !== pageId);
+    renderPages();
+    scheduleAutoSave();
+  }
+
+  function updateCutNumbers() {
+    let seq = 1;
+    state.pages.forEach((page) => {
+      page.panels.forEach((panel) => {
+        const el = document.querySelector(`.panel[data-panel-id="${panel.id}"]`);
+        if (!el) return;
+        let badge = el.querySelector(".cut-seq-badge");
+        if (!badge) {
+          badge = document.createElement("div");
+          badge.className = "cut-seq-badge";
+          el.appendChild(badge);
+        }
+        badge.textContent = `컷 ${seq++}`;
+        badge.style.display = state.showCutNumbers ? "" : "none";
+      });
+    });
+  }
+
+  function scaleAllPanels(oldSize, newSize) {
+    if (!state.scalePanels || !oldSize.w || !oldSize.h) return;
+    const sx = newSize.w / oldSize.w;
+    const sy = newSize.h / oldSize.h;
+    const apply = (pages) => pages.forEach((page) => page.panels.forEach((p) => {
+      p.left *= sx; p.top *= sy; p.width *= sx; p.height *= sy;
+    }));
+    apply(state.pages);
+    state.projects.forEach((proj) => {
+      if (proj.id === state.activeProjId && proj.pageSize) return;
+      if (proj.id !== state.activeProjId && (proj.pageSize || currentProject()?.pageSize)) return;
+      proj.chapters.forEach((ch) => {
+        if (proj.id === state.activeProjId && ch.id === state.activeChapId) return;
+        apply(ch.pages || []);
+      });
+    });
+  }
+
+  function setGlobalSize(next, { snap = true } = {}) {
+    const old = { ...effectiveSize() };
+    const size = {
+      w: clamp(Math.round(next.w), MIN_W, MAX_W),
+      h: clamp(Math.round(next.h), MIN_H, MAX_H),
+    };
+    size.preset = next.preset || detectPreset(size.w, size.h);
+    if (snap) snapshot();
+    const proj = currentProject();
+    if (proj && proj.pageSize) proj.pageSize = size;
+    else {
+      if (!proj?.pageSize) scaleAllPanels(old, size);
+      state.globalSize = size;
+    }
+    if (proj?.pageSize) {
+      const sx = size.w / old.w, sy = size.h / old.h;
+      if (state.scalePanels) {
+        const apply = (pages) => pages.forEach((page) => page.panels.forEach((p) => {
+          p.left *= sx; p.top *= sy; p.width *= sx; p.height *= sy;
+        }));
+        apply(state.pages);
+        proj.chapters.forEach((ch) => { if (ch.id !== state.activeChapId) apply(ch.pages || []); });
+      }
+    }
+    applySizeVars();
+    renderPages();
+    renderSidebar();
+    scheduleAutoSave();
+  }
+
+  function bindPageResize(handle) {
+    handle.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const start = effectiveSize();
+      const sx = e.clientX, sy = e.clientY;
+      const scale = currentScale();
+      const move = (ev) => {
+        const w = start.w + (ev.clientX - sx) / scale;
+        const h = start.h + (ev.clientY - sy) / scale;
+        const proj = currentProject();
+        const next = { preset: "custom", w: clamp(Math.round(w), MIN_W, MAX_W), h: clamp(Math.round(h), MIN_H, MAX_H) };
+        if (proj && proj.pageSize) proj.pageSize = next;
+        else state.globalSize = next;
+        applySizeVars();
+      };
+      const up = () => {
+        document.removeEventListener("mousemove", move);
+        document.removeEventListener("mouseup", up);
+        snapshot();
+        const now = effectiveSize();
+        if (state.scalePanels) {
+          const sx2 = now.w / start.w, sy2 = now.h / start.h;
+          state.pages.forEach((page) => page.panels.forEach((p) => {
+            p.left *= sx2; p.top *= sy2; p.width *= sx2; p.height *= sy2;
+          }));
+        }
+        renderPages();
+        scheduleAutoSave();
+      };
+      document.addEventListener("mousemove", move);
+      document.addEventListener("mouseup", up);
+    });
+  }
+
+  function collectScenarioFromPages() {
+    persistLiveChapter();
+  }
+
+  function renderScenario() {
+    persistLiveChapter();
+    const body = $("sceBody");
+    const showNum = $("sceCutNumCheck").checked;
+    const showType = $("sceCutTypeCheck").checked;
+    let seq = 1;
+    body.innerHTML = state.pages.map((page, pageIdx) => {
+      const panels = page.panels.map((panel, panelIdx) => {
+        const n = seq++;
+        return `<div class="sce-panel" data-page="${page.id}" data-panel="${panel.id}">
+          <div class="sce-view">
+            <div>${showNum ? `컷 ${n} ` : ""}${showType && panel.type ? panel.type : ""}</div>
+            ${panel.scene ? `<div class="sce-view-line">장면: ${escapeHtml(panel.scene)}</div>` : ""}
+            ${panel.action ? `<div class="sce-view-line">행동: ${escapeHtml(panel.action)}</div>` : ""}
+            ${(panel.dynamicItems || []).map((d) => `<div class="sce-view-line">${d.type === "sfx" ? "효과음" : "대사"}: ${escapeHtml(d.text || "")}</div>`).join("")}
+            ${panel.notes ? `<div class="sce-view-line">메모: ${escapeHtml(panel.notes)}</div>` : ""}
+            <div class="sce-panel-actions">
+              <button type="button" data-sce-edit>편집</button>
+              <button type="button" data-sce-del>삭제</button>
+            </div>
+          </div>
+          <div class="sce-edit">
+            <select class="sce-type">
+              <option value="">일반 컷</option><option value="열린 컷">열린 컷</option>
+              <option value="회상 컷">회상 컷</option><option value="강조 컷">강조 컷</option>
+            </select>
+            <textarea class="sce-scene" placeholder="장면">${escapeHtml(panel.scene || "")}</textarea>
+            <textarea class="sce-action" placeholder="행동">${escapeHtml(panel.action || "")}</textarea>
+            <textarea class="sce-dialogue" placeholder="대사/효과음은 콘티에서 더 자세히 편집할 수 있습니다. 여기서는 첫 대사만 빠르게 적습니다.">${escapeHtml((panel.dynamicItems[0] && panel.dynamicItems[0].text) || "")}</textarea>
+            <input class="sce-notes" placeholder="특이사항" value="${escapeAttr(panel.notes || "")}">
+            <button type="button" data-sce-save>저장</button>
+          </div>
+        </div>`;
+      }).join("") || `<div class="search-empty">컷이 없습니다</div>`;
+      return `<div class="sce-page" data-page="${page.id}">
+        <div class="sce-page-header"><strong>${pageIdx + 1}쪽</strong>
+          <span>
+            <button type="button" data-sce-add="${page.id}">＋ 컷</button>
+            <button type="button" data-sce-delpage="${page.id}">쪽 삭제</button>
+          </span>
+        </div>
+        <div class="sce-page-body">${panels}</div>
+      </div>`;
+    }).join("");
+    body.querySelectorAll(".sce-panel").forEach((el) => {
+      const page = state.pages.find((p) => p.id === el.dataset.page);
+      const panel = page.panels.find((p) => p.id === el.dataset.panel);
+      el.querySelector(".sce-type").value = panel.type || "";
+      el.querySelector("[data-sce-edit]").onclick = () => el.classList.add("editing");
+      el.querySelector("[data-sce-del]").onclick = () => { removePanel(page.id, panel.id); renderScenario(); };
+      el.querySelector("[data-sce-save]").onclick = () => {
+        snapshot();
+        panel.type = el.querySelector(".sce-type").value;
+        panel.scene = el.querySelector(".sce-scene").value;
+        panel.action = el.querySelector(".sce-action").value;
+        panel.notes = el.querySelector(".sce-notes").value;
+        const text = el.querySelector(".sce-dialogue").value;
+        if (text) {
+          if (!panel.dynamicItems.length) panel.dynamicItems.push({ type: "dialogue", text, color: "#eff6ff" });
+          else panel.dynamicItems[0].text = text;
+        }
+        panel.isSaved = true;
+        renderScenario();
+        scheduleAutoSave();
+      };
+    });
+    body.querySelectorAll("[data-sce-add]").forEach((btn) => btn.onclick = () => { addPanel(btn.dataset.sceAdd); renderScenario(); });
+    body.querySelectorAll("[data-sce-delpage]").forEach((btn) => btn.onclick = () => { deletePage(btn.dataset.sceDelpage); renderScenario(); });
+  }
+
+  function readScenarioDom() {}
+
+  function setMode(mode) {
+    persistLiveChapter();
+    state.mode = mode;
+    $("workspace").style.display = mode === "conti" ? "" : "none";
+    $("scenarioEditor").classList.toggle("active", mode === "scenario");
+    $("modeToggleBtn").textContent = mode === "scenario" ? "콘티" : "시나리오";
+    $("topMenu").style.display = mode === "scenario" ? "none" : "";
+    if (mode === "scenario") renderScenario();
+    else renderPages();
+  }
+
+  function renderDialogueList() {
+    persistLiveChapter();
+    const list = $("dlgList");
+    const chars = currentProject()?.characters || [];
+    let count = 0;
+    let html = "";
+    state.pages.forEach((page, i) => {
+      const items = [];
+      page.panels.forEach((panel) => {
+        (panel.dynamicItems || []).forEach((d) => {
+          if (!(d.text || "").trim()) return;
+          count++;
+          const ch = chars.find((c) => c.id === d.charId);
+          items.push(`<div class="dlg-item" data-page="${page.id}"><div>${d.type === "sfx" ? "효과음" : "대사"}</div><div>${ch ? escapeHtml(ch.name) + " · " : ""}${escapeHtml(d.text)}</div></div>`);
+        });
+      });
+      if (items.length) html += `<div class="dlg-page-header">${i + 1}쪽</div>` + items.join("");
+    });
+    $("dlgCount").textContent = count;
+    list.innerHTML = html || `<div class="dlg-empty">대사가 없습니다</div>`;
+    list.querySelectorAll(".dlg-item").forEach((el) => {
+      el.onclick = () => {
+        setMode("conti");
+        document.querySelector(`.page-wrapper[data-page-id="${el.dataset.page}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      };
+    });
+  }
+
+  function performSearch() {
+    persistLiveChapter();
+    const q = $("searchInput").value.trim();
+    const box = $("searchResults");
+    if (!q) { box.innerHTML = `<div class="search-empty">검색어를 입력하세요</div>`; $("searchCount").textContent = ""; return; }
+    const proj = currentProject();
+    const hits = [];
+    proj.chapters.forEach((ch) => {
+      const pages = ch.id === state.activeChapId ? state.pages : ch.pages;
+      (pages || []).forEach((page, pi) => {
+        (page.panels || []).forEach((panel) => {
+          const fields = [
+            ["장면", panel.scene], ["행동", panel.action], ["메모", panel.notes],
+            ...(panel.dynamicItems || []).map((d) => [d.type === "sfx" ? "효과음" : "대사", d.text]),
+          ];
+          fields.forEach(([label, text]) => {
+            if ((text || "").includes(q)) hits.push({ chap: ch, page, pi, label, text });
+          });
+        });
+      });
+    });
+    (proj.characters || []).forEach((c) => { if (c.name.includes(q)) hits.push({ chap: null, label: "인물", text: c.name }); });
+    $("searchCount").textContent = hits.length + "건";
+    box.innerHTML = hits.map((h, i) => `<div class="search-result-item" data-i="${i}"><div class="search-result-meta">${h.chap ? escapeHtml(h.chap.name) + " · " + (h.pi + 1) + "쪽 · " : ""}${h.label}</div><div>${escapeHtml(h.text)}</div></div>`).join("") || `<div class="search-empty">결과가 없습니다</div>`;
+    box.querySelectorAll(".search-result-item").forEach((el) => {
+      el.onclick = () => {
+        const h = hits[Number(el.dataset.i)];
+        if (h.chap) switchContext(proj.id, h.chap.id);
+        setMode("conti");
+        if (h.page) document.querySelector(`.page-wrapper[data-page-id="${h.page.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      };
+    });
+  }
+
+  function applyTheme(hex) {
+    document.documentElement.style.setProperty("--theme-primary", hex);
+    localStorage.setItem(THEME_KEY, hex);
+    $("themePicker").value = hex;
+  }
+
+  function saveSbi() { localStorage.setItem(SBI_KEY, JSON.stringify(state.sbi)); renderSbi(); }
+  function renderSbi() {
+    const has = !!state.sbi.src;
+    $("sbiEmpty").hidden = has;
+    $("sbiPreviewImg").hidden = !has;
+    $("sbiControls").hidden = !has;
+    $("cheerSection").hidden = !has;
+    $("sbiSidebarArea").hidden = !has;
+    if (has) {
+      $("sbiPreviewImg").src = state.sbi.src;
+      $("sbiSidebarImg").src = state.sbi.src;
+      $("sbiSidebarImg").style.width = state.sbi.scale + "%";
+      $("sbiSidebarArea").style.justifyContent = state.sbi.align === "left" ? "flex-start" : state.sbi.align === "right" ? "flex-end" : "center";
+    }
+    $("sbiScaleVal").textContent = state.sbi.scale + "%";
+    $("cheerToggle").checked = state.cheer.enabled;
+    $("cheerMsgSection").hidden = !state.cheer.enabled;
+    $("cheerMsgTextarea").value = (state.cheer.messages || []).join("\n");
+  }
+
+  function download(name, blob) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  function stamp() {
+    const n = new Date();
+    return `${n.getFullYear()}${String(n.getMonth() + 1).padStart(2, "0")}${String(n.getDate()).padStart(2, "0")}_${String(n.getHours()).padStart(2, "0")}${String(n.getMinutes()).padStart(2, "0")}`;
+  }
+
+  async function loadLib(src) {
+    if ([...document.scripts].some((s) => s.src === src)) return;
+    await new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src; s.onload = resolve; s.onerror = reject;
+      document.head.appendChild(s);
+    });
+  }
+
+  function progress(title, pct) {
+    $("exportProgressModal").classList.add("show");
+    $("exportProgressTitle").textContent = title;
+    $("exportProgressBar").style.width = pct + "%";
+    $("exportProgressText").textContent = Math.round(pct) + "%";
+  }
+  function hideProgress() { $("exportProgressModal").classList.remove("show"); }
+
+  function viewerHtml(editMode, commentary) {
+    persistLiveChapter();
+    state.pages.forEach((page) => page.panels.forEach((p) => { if (!editMode) p.isSaved = true; }));
+    const proj = currentProject();
+    const chap = currentChapter();
+    const size = effectiveSize();
+    const data = serializeAll();
+    const pagesHtml = state.pages.map((page, i) => {
+      const panels = page.panels.map((panel) => {
+        const fake = document.createElement("div");
+        fake.innerHTML = `<div class="view-mode"></div>`;
+        showPanelView(fake, page, panel);
+        return `<div class="panel" style="top:${panel.top}px;left:${panel.left}px;width:${panel.width}px;height:${panel.height}px;position:absolute;border:2px solid #adb5bd;background:#fff;overflow:auto;padding:8px;">${fake.querySelector(".view-mode").innerHTML}</div>`;
+      }).join("");
+      const comment = commentary ? `<textarea placeholder="코멘트" style="width:100%;min-height:60px;margin-top:8px;"></textarea>` : "";
+      return `<section style="margin:24px auto;width:${size.w}px;"><div style="position:relative;width:${size.w}px;height:${size.h}px;background:#fff;border:1px solid #ddd;">${panels}</div><div>${i + 1}쪽</div>${comment}</section>`;
+    }).join("");
+    return `<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><title>${escapeHtml(proj.name)} - ${escapeHtml(chap.name)}</title>
+      <style>body{font-family:sans-serif;background:#f4f5f7;margin:0;padding:24px;} .view-item{margin:4px 0;}</style></head>
+      <body><h1>${escapeHtml(proj.name)} — ${escapeHtml(chap.name)}</h1>
+      <p>쪽 크기 ${size.w}×${size.h}px</p>${pagesHtml}
+      <script type="application/json" id="conti-data">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>
+      </body></html>`;
+  }
+
+  async function exportPdf() {
+    persistLiveChapter();
+    progress("PDF 준비 중...", 5);
+    await loadLib("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+    await loadLib("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+    const size = effectiveSize();
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ orientation: size.w > size.h ? "l" : "p", unit: "px", format: [size.w, size.h] });
+    const prevZoom = state.zoom, prevVal = state.zoomValue;
+    state.zoom = "manual"; state.zoomValue = 1; updateScale();
+    const nodes = state.pages.map((p) => document.querySelector(`.page-wrapper[data-page-id="${p.id}"] .page`));
+    for (let i = 0; i < nodes.length; i++) {
+      progress("PDF 만드는 중...", ((i + 1) / nodes.length) * 100);
+      const canvas = await window.html2canvas(nodes[i], { scale: 2, backgroundColor: "#ffffff" });
+      if (i) pdf.addPage([size.w, size.h], size.w > size.h ? "l" : "p");
+      pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, size.w, size.h);
+    }
+    pdf.save(`${currentProject().name}_${currentChapter().name}.pdf`);
+    state.zoom = prevZoom; state.zoomValue = prevVal; updateScale();
+    hideProgress();
+  }
+
+  async function exportWebp() {
+    persistLiveChapter();
+    progress("이미지 준비 중...", 5);
+    await loadLib("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+    await loadLib("https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js");
+    const zip = new window.JSZip();
+    const prevZoom = state.zoom, prevVal = state.zoomValue;
+    state.zoom = "manual"; state.zoomValue = 1; updateScale();
+    for (let i = 0; i < state.pages.length; i++) {
+      progress("이미지 만드는 중...", ((i + 1) / state.pages.length) * 100);
+      const node = document.querySelector(`.page-wrapper[data-page-id="${state.pages[i].id}"] .page`);
+      const canvas = await window.html2canvas(node, { scale: 2, backgroundColor: "#ffffff" });
+      const blob = await new Promise((r) => canvas.toBlob(r, "image/webp", 0.92));
+      zip.file(`${String(i + 1).padStart(2, "0")}.webp`, blob);
+    }
+    download(`${currentProject().name}_${currentChapter().name}_images.zip`, await zip.generateAsync({ type: "blob" }));
+    state.zoom = prevZoom; state.zoomValue = prevVal; updateScale();
+    hideProgress();
+  }
+
+  function exportScenarioHtml() {
+    persistLiveChapter();
+    const body = state.pages.map((page, i) => {
+      const cuts = page.panels.map((p, j) => `<article><h3>컷 ${j + 1} ${escapeHtml(p.type || "")}</h3>
+        <p>${escapeHtml(p.scene || "")}</p><p>${escapeHtml(p.action || "")}</p>
+        ${(p.dynamicItems || []).map((d) => `<p>${escapeHtml(d.text || "")}</p>`).join("")}</article>`).join("");
+      return `<section><h2>${i + 1}쪽</h2>${cuts}</section>`;
+    }).join("");
+    download(`${currentProject().name}_${currentChapter().name}_시나리오.html`, new Blob([`<!DOCTYPE html><html lang="ko"><meta charset="UTF-8"><body>${body}</body></html>`], { type: "text/html" }));
+  }
+
+  function openCharModal(projId, charId) {
+    state.charEdit = { projId, charId };
+    const proj = state.projects.find((p) => p.id === projId);
+    const ch = charId ? proj.characters.find((c) => c.id === charId) : null;
+    $("charModalTitle").textContent = ch ? "인물 수정" : "인물 추가";
+    $("charNameInput").value = ch ? ch.name : "";
+    $("charColorInput").value = ch ? ch.color : "#eff6ff";
+    $("charModal").classList.add("show");
+  }
+
+  function bindUi() {
+    $("closeSidebarBtn").onclick = $("toggleSidebarBtn").onclick = () => {
+      const sb = $("sidebar");
+      if (window.innerWidth > 1100) sb.classList.toggle("desktop-closed");
+      else sb.classList.toggle("mobile-open");
+      setTimeout(updateScale, 280);
+    };
+    $("addProjectBtn").onclick = () => addProject();
+    $("openSettingsBtn").onclick = () => $("settingsModal").classList.add("show");
+    $("saveAllBtn").onclick = () => {
+      document.querySelectorAll(".panel").forEach((el) => {
+        const pageId = el.closest(".page-wrapper").dataset.pageId;
+        if (el.querySelector(".save-btn").style.display !== "none") savePanelFromDom(pageId, el.dataset.panelId, el);
+      });
+      toast("저장했습니다.", "success");
+    };
+    $("dialogueBtn").onclick = () => { $("dialoguePanel").classList.add("open"); renderDialogueList(); };
+    $("closeDialogueBtn").onclick = () => $("dialoguePanel").classList.remove("open");
+    $("searchBtn").onclick = () => { $("searchPanel").classList.add("open"); $("searchInput").focus(); };
+    $("closeSearchBtn").onclick = () => $("searchPanel").classList.remove("open");
+    $("searchInput").oninput = performSearch;
+    $("modeToggleBtn").onclick = () => setMode(state.mode === "conti" ? "scenario" : "conti");
+    $("toggleMenuBtn").onclick = () => $("topMenu").classList.toggle("hidden");
+    $("shortcutsHintBtn").onclick = () => $("shortcuts-hint").classList.toggle("visible");
+    $("addPage1Btn").onclick = () => addPages(1);
+    $("addPage2Btn").onclick = () => addPages(2);
+    $("pageCountInput").onchange = (e) => setPageCount(e.target.value);
+    $("firstPageSelect").onchange = () => { persistLiveChapter(); renderPages(); scheduleAutoSave(); };
+    $("bindingSelect").onchange = () => { persistLiveChapter(); renderPages(); scheduleAutoSave(); };
+    $("chkCutNumbers").onchange = (e) => { state.showCutNumbers = e.target.checked; updateCutNumbers(); };
+    $("pagePresetSelect").onchange = (e) => {
+      const v = e.target.value;
+      if (v === "custom") return;
+      setGlobalSize({ preset: v, ...PRESETS[v] });
+    };
+    const applyCustomSize = () => {
+      setGlobalSize({ preset: "custom", w: unitToPx($("pageWidthInput").value), h: unitToPx($("pageHeightInput").value) });
+    };
+    $("pageWidthInput").onchange = applyCustomSize;
+    $("pageHeightInput").onchange = applyCustomSize;
+    $("pageUnitSelect").onchange = (e) => { state.unit = e.target.value; syncSizeInputs(); };
+    $("chkScalePanels").onchange = (e) => { state.scalePanels = e.target.checked; };
+    $("zoomInBtn").onclick = () => { state.zoom = "manual"; state.zoomValue = clamp(currentScale() + 0.1, 0.25, 2.5); updateScale(); };
+    $("zoomOutBtn").onclick = () => { state.zoom = "manual"; state.zoomValue = clamp(currentScale() - 0.1, 0.25, 2.5); updateScale(); };
+    $("zoomFitBtn").onclick = () => { state.zoom = "fit"; updateScale(); };
+    $("exportDropdownBtn").onclick = () => $("exportDropdownPanel").classList.toggle("open");
+    $("sceExportDropdownBtn").onclick = () => $("sceExportDropdownPanel").classList.toggle("open");
+    $("exportHtmlBtn").onclick = () => {
+      const html = viewerHtml($("chkEditMode").checked, $("chkCommentary").checked);
+      download(`${currentProject().name}_${currentChapter().name}.html`, new Blob([html], { type: "text/html" }));
+      $("exportDropdownPanel").classList.remove("open");
+    };
+    $("exportPdfBtn").onclick = () => exportPdf().catch((e) => { hideProgress(); toast("PDF 내보내기에 실패했습니다.", "error"); console.error(e); });
+    $("exportWebpBtn").onclick = () => exportWebp().catch((e) => { hideProgress(); toast("이미지 내보내기에 실패했습니다.", "error"); console.error(e); });
+    $("importEditHtmlBtn").onclick = () => $("importEditHtmlInput").click();
+    $("importEditHtmlInput").onchange = async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      const text = await file.text();
+      const doc = new DOMParser().parseFromString(text, "text/html");
+      const raw = doc.getElementById("conti-data")?.textContent;
+      if (!raw) return toast("편집 데이터가 없는 HTML입니다.", "error");
+      snapshot();
+      loadAll(JSON.parse(raw));
+      e.target.value = "";
+    };
+    $("sceAddPageBtn").onclick = () => { addPages(1); renderScenario(); };
+    $("sceCutNumCheck").onchange = $("sceCutTypeCheck").onchange = renderScenario;
+    $("exportScenarioHtmlBtn").onclick = exportScenarioHtml;
+    $("exportScenarioPdfBtn").onclick = () => window.print();
+    $("themePicker").oninput = (e) => applyTheme(e.target.value);
+    $("loadJsonBtn").onclick = () => $("loadJsonInput").click();
+    $("loadJsonInput").onchange = async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      try { snapshot(); loadAll(JSON.parse(await file.text())); }
+      catch { toast("잘못된 JSON입니다.", "error"); }
+      e.target.value = "";
+    };
+    $("saveJsonBtn").onclick = () => download(`만화_통합데이터_${stamp()}.json`, new Blob([JSON.stringify(serializeAll(), null, 2)], { type: "application/json" }));
+    $("clearSaveBtn").onclick = () => { localStorage.removeItem(STORAGE_KEY); toast("자동 저장 데이터를 삭제했습니다."); };
+    $("sbiPickBtn").onclick = () => $("sbiFileInput").click();
+    $("sbiFileInput").onchange = (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => { state.sbi.src = reader.result; saveSbi(); };
+      reader.readAsDataURL(file);
+    };
+    $("sbiClearBtn").onclick = () => { state.sbi.src = ""; saveSbi(); };
+    $("sbiScaleDown").onclick = () => { state.sbi.scale = clamp(state.sbi.scale - 10, 20, 200); saveSbi(); };
+    $("sbiScaleUp").onclick = () => { state.sbi.scale = clamp(state.sbi.scale + 10, 20, 200); saveSbi(); };
+    document.querySelectorAll(".sbi-align-btn").forEach((btn) => btn.onclick = () => { state.sbi.align = btn.dataset.align; saveSbi(); });
+    $("sbiSidebarImg").onclick = () => {
+      if (!state.cheer.enabled || !state.cheer.messages.length) return;
+      toast(state.cheer.messages[Math.floor(Math.random() * state.cheer.messages.length)]);
+    };
+    $("cheerToggle").onchange = (e) => { state.cheer.enabled = e.target.checked; localStorage.setItem(CHEER_KEY, JSON.stringify(state.cheer)); renderSbi(); };
+    $("cheerMsgTextarea").oninput = (e) => {
+      state.cheer.messages = e.target.value.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 20);
+      localStorage.setItem(CHEER_KEY, JSON.stringify(state.cheer));
+    };
+    $("saveMemoBtn").onclick = () => {
+      const proj = state.projects.find((p) => p.id === state.memoProjId);
+      if (proj) proj.memo = $("projMemoTextarea").value;
+      $("projMemoModal").classList.remove("show");
+      scheduleAutoSave();
+    };
+    $("confirmCharBtn").onclick = () => {
+      const proj = state.projects.find((p) => p.id === state.charEdit.projId);
+      const name = $("charNameInput").value.trim();
+      if (!name) return toast("이름을 입력하세요.", "error");
+      if (state.charEdit.charId) {
+        const ch = proj.characters.find((c) => c.id === state.charEdit.charId);
+        ch.name = name; ch.color = $("charColorInput").value;
+      } else proj.characters.push({ id: uid(), name, color: $("charColorInput").value });
+      $("charModal").classList.remove("show");
+      renderSidebar();
+      scheduleAutoSave();
+    };
+    document.querySelectorAll("[data-close]").forEach((btn) => btn.onclick = () => $(btn.dataset.close).classList.remove("show"));
+    document.addEventListener("click", (e) => {
+      const menuBtn = e.target.closest("[data-proj-menu],[data-chap-menu]");
+      document.querySelectorAll(".proj-dropdown").forEach((d) => { if (!menuBtn || !d.contains(e.target)) d.classList.remove("show"); });
+      if (e.target.dataset.projMenu) {
+        const menu = $("proj-menu-" + e.target.dataset.projMenu);
+        const r = e.target.getBoundingClientRect();
+        menu.style.top = r.bottom + 4 + "px"; menu.style.left = r.left + "px";
+        menu.classList.add("show");
+      }
+      if (e.target.dataset.chapMenu) {
+        const [pid, cid] = e.target.dataset.chapMenu.split(":");
+        const menu = $(`chap-menu-${pid}-${cid}`);
+        const r = e.target.getBoundingClientRect();
+        menu.style.top = r.bottom + 4 + "px"; menu.style.left = r.left + "px";
+        menu.classList.add("show");
+      }
+      if (e.target.dataset.addChap) addChapter(e.target.dataset.addChap);
+      if (e.target.dataset.renameProj) {
+        const proj = state.projects.find((p) => p.id === e.target.dataset.renameProj);
+        const name = prompt("프로젝트 이름", proj.name);
+        if (name) { proj.name = name; renderSidebar(); scheduleAutoSave(); }
+      }
+      if (e.target.dataset.memoProj) {
+        const proj = state.projects.find((p) => p.id === e.target.dataset.memoProj);
+        state.memoProjId = proj.id;
+        $("projMemoTextarea").value = proj.memo || "";
+        $("projMemoModal").classList.add("show");
+      }
+      if (e.target.dataset.delProj) {
+        if (state.projects.length <= 1) return toast("마지막 프로젝트는 삭제할 수 없습니다.", "error");
+        if (!confirm("프로젝트를 삭제할까요?")) return;
+        state.projects = state.projects.filter((p) => p.id !== e.target.dataset.delProj);
+        switchContext(state.projects[0].id, state.projects[0].chapters[0].id, true);
+      }
+      if (e.target.dataset.renameChap) {
+        const [pid, cid] = e.target.dataset.renameChap.split(":");
+        const chap = state.projects.find((p) => p.id === pid).chapters.find((c) => c.id === cid);
+        const name = prompt("화 이름", chap.name);
+        if (name) { chap.name = name; renderSidebar(); $("current-chapter-title").textContent = `— ${currentProject().name} / ${chap.name}`; }
+      }
+      if (e.target.dataset.delChap) {
+        const [pid, cid] = e.target.dataset.delChap.split(":");
+        const proj = state.projects.find((p) => p.id === pid);
+        if (proj.chapters.length <= 1) return toast("마지막 화는 삭제할 수 없습니다.", "error");
+        if (!confirm("이 화를 삭제할까요?")) return;
+        proj.chapters = proj.chapters.filter((c) => c.id !== cid);
+        switchContext(proj.id, proj.chapters[0].id, true);
+      }
+      if (e.target.dataset.editChar) {
+        const [pid, cid] = e.target.dataset.editChar.split(":");
+        openCharModal(pid, cid);
+      }
+      if (e.target.dataset.delChar) {
+        const [pid, cid] = e.target.dataset.delChar.split(":");
+        const proj = state.projects.find((p) => p.id === pid);
+        proj.characters = proj.characters.filter((c) => c.id !== cid);
+        renderSidebar();
+      }
+    });
+    document.addEventListener("change", (e) => {
+      if (e.target.dataset.projPreset) {
+        const proj = state.projects.find((p) => p.id === e.target.dataset.projPreset);
+        const v = e.target.value;
+        snapshot();
+        if (v === "global") proj.pageSize = null;
+        else if (v === "custom") proj.pageSize = { preset: "custom", w: proj.pageSize?.w || effectiveSize().w, h: proj.pageSize?.h || effectiveSize().h };
+        else proj.pageSize = { preset: v, ...PRESETS[v] };
+        if (proj.id === state.activeProjId) { applySizeVars(); renderPages(); }
+        renderSidebar();
+        scheduleAutoSave();
+      }
+      if (e.target.dataset.projW || e.target.dataset.projH) {
+        const id = e.target.dataset.projW || e.target.dataset.projH;
+        const proj = state.projects.find((p) => p.id === id);
+        if (!proj.pageSize) proj.pageSize = { preset: "custom", ...effectiveSize() };
+        proj.pageSize.w = clamp(Number(document.querySelector(`[data-proj-w="${id}"]`).value) || proj.pageSize.w, MIN_W, MAX_W);
+        proj.pageSize.h = clamp(Number(document.querySelector(`[data-proj-h="${id}"]`).value) || proj.pageSize.h, MIN_H, MAX_H);
+        proj.pageSize.preset = detectPreset(proj.pageSize.w, proj.pageSize.h);
+        if (proj.id === state.activeProjId) { applySizeVars(); renderPages(); }
+        scheduleAutoSave();
+      }
+      if (e.target.dataset.projBind) {
+        const proj = state.projects.find((p) => p.id === e.target.dataset.projBind);
+        proj.binding = e.target.value === "global" ? null : e.target.value;
+        if (proj.id === state.activeProjId) {
+          if (proj.binding) $("bindingSelect").value = proj.binding;
+          renderPages();
+        }
+        renderSidebar();
+      }
+    });
+    window.addEventListener("resize", updateScale);
+    document.addEventListener("keydown", (e) => {
+      const tag = e.target.tagName;
+      const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (ctrl && e.shiftKey && e.code === "KeyZ") { e.preventDefault(); redo(); return; }
+      if (ctrl && e.code === "KeyZ" && !inInput) { e.preventDefault(); undo(); return; }
+      if (ctrl && e.code === "KeyS") { e.preventDefault(); $("saveAllBtn").click(); return; }
+      if (ctrl && e.code === "KeyF") { e.preventDefault(); $("searchBtn").click(); return; }
+      if (ctrl && e.shiftKey && e.code === "KeyS") { e.preventDefault(); $("exportHtmlBtn").click(); return; }
+      if (ctrl && e.code === "KeyC" && !inInput && state.activePanel) {
+        const panel = findPanel(state.activePanel.pageId, state.activePanel.panelId);
+        state.copied = { data: clonePanel(panel), cut: false };
+        toast("컷을 복사했습니다.");
+      }
+      if (ctrl && e.code === "KeyX" && !inInput && state.activePanel) {
+        const panel = findPanel(state.activePanel.pageId, state.activePanel.panelId);
+        state.copied = { data: clonePanel(panel), cut: true, from: { ...state.activePanel } };
+        toast("컷을 잘라냈습니다.");
+      }
+      if (ctrl && e.code === "KeyV" && !inInput && state.copied) {
+        const page = state.pages.find((p) => p.id === (state.lastPageId || state.pages[0].id));
+        snapshot();
+        const np = clonePanel(state.copied.data);
+        np.id = uid(); np.left += 16; np.top += 16;
+        page.panels.push(np);
+        if (state.copied.cut && state.copied.from) {
+          const src = state.pages.find((p) => p.id === state.copied.from.pageId);
+          if (src) src.panels = src.panels.filter((p) => p.id !== state.copied.from.panelId);
+          state.copied = null;
+        }
+        renderPages();
+      }
+      if (inInput) return;
+      if (e.key === "Escape") {
+        $("searchPanel").classList.remove("open");
+        $("dialoguePanel").classList.remove("open");
+        document.querySelectorAll(".modal-overlay").forEach((m) => m.classList.remove("show"));
+        $("shortcuts-hint").classList.remove("visible");
+      }
+      if (e.key === "?") $("shortcuts-hint").classList.toggle("visible");
+      if (e.code === "Tab") {
+        e.preventDefault();
+        addPanel(state.lastPageId || state.pages[state.pages.length - 1].id);
+      }
+      if (e.code === "Delete" && state.activePanel && confirm("선택된 컷을 삭제할까요?")) {
+        removePanel(state.activePanel.pageId, state.activePanel.panelId);
+      }
+      if (e.code === "ArrowUp" || e.code === "ArrowDown") {
+        e.preventDefault();
+        const ids = state.pages.map((p) => p.id);
+        let i = Math.max(0, ids.indexOf(state.lastPageId));
+        i = clamp(i + (e.code === "ArrowDown" ? 1 : -1), 0, ids.length - 1);
+        state.lastPageId = ids[i];
+        document.querySelector(`.page-wrapper[data-page-id="${ids[i]}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
+  }
+
+  function init() {
+    bindUi();
+    try { state.sbi = { src: "", scale: 100, align: "center", ...JSON.parse(localStorage.getItem(SBI_KEY) || "{}") }; } catch {}
+    try { state.cheer = { enabled: false, messages: ["오늘도 한 컷씩!"], ...JSON.parse(localStorage.getItem(CHEER_KEY) || "{}") }; } catch {}
+    const theme = localStorage.getItem(THEME_KEY);
+    if (theme) applyTheme(theme);
+    renderSbi();
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      try { loadAll(JSON.parse(saved), true); }
+      catch { addProject(); }
+    } else addProject();
+    applySizeVars();
+  }
+
+  init();
+})();

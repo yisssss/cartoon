@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>만화 콘티 에디터</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app-layout">
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <div>
+          <div class="sidebar-title">콘티 에디터</div>
+          <div class="sidebar-subtitle">페이지 만화 글 콘티 작성 도구</div>
+        </div>
+        <button class="close-sidebar-btn" type="button" id="closeSidebarBtn">✕</button>
+      </div>
+      <div class="sidebar-scroll-wrap">
+        <div id="sidebar-scroll"></div>
+      </div>
+      <div class="sidebar-footer">
+        <div class="sbi-sidebar-area" id="sbiSidebarArea" hidden>
+          <img id="sbiSidebarImg" class="sbi-sidebar-img" alt="사이드바 이미지">
+        </div>
+        <button class="add-project-btn" type="button" id="addProjectBtn">＋ 새 프로젝트</button>
+        <button class="settings-btn" type="button" id="openSettingsBtn">설정</button>
+        <div class="autosave-badge" id="autosaveBadge">자동 저장 대기 중...</div>
+      </div>
+    </aside>
+
+    <main id="main-content">
+      <div class="toolbar">
+        <div class="toolbar-top">
+          <h2>
+            <button class="toggle-sidebar-btn" type="button" id="toggleSidebarBtn">☰</button>
+            <span id="main-title-text">만화 콘티 에디터</span>
+            <span id="current-chapter-title"></span>
+          </h2>
+          <button class="toolbar-save-btn" type="button" id="saveAllBtn" title="Ctrl+S">전체 저장</button>
+          <button class="toolbar-save-btn" type="button" id="dialogueBtn">대사</button>
+          <button class="toolbar-save-btn" type="button" id="searchBtn" title="Ctrl+F">검색</button>
+          <button class="mode-toggle-btn" type="button" id="modeToggleBtn">시나리오</button>
+          <button class="toggle-menu-btn" type="button" id="toggleMenuBtn">도구 ▾</button>
+          <span class="kbd-hint" id="shortcutsHintBtn">단축키</span>
+        </div>
+        <div class="toolbar-menu" id="topMenu">
+          <div class="toolbar-group">
+            <button type="button" id="addPage1Btn">＋1쪽</button>
+            <button type="button" id="addPage2Btn">＋2쪽</button>
+            <div class="page-count-wrap" title="총 쪽 수">
+              <span class="page-count-label">총</span>
+              <input type="number" id="pageCountInput" class="page-count-input" min="1" max="200" value="3">
+              <span class="page-count-label">쪽</span>
+            </div>
+          </div>
+          <div class="toolbar-group">
+            <select id="firstPageSelect">
+              <option value="single">단면 시작</option>
+              <option value="double">양면 시작</option>
+            </select>
+            <select id="bindingSelect">
+              <option value="left">좌철 (좌→우)</option>
+              <option value="right">우철 (우→좌)</option>
+            </select>
+            <label class="export-check-label" title="컷 번호 표시">
+              <input type="checkbox" id="chkCutNumbers"> 컷 번호
+            </label>
+          </div>
+          <div class="toolbar-group page-size-group" title="쪽 크기">
+            <select id="pagePresetSelect">
+              <option value="A6">A6</option>
+              <option value="A5" selected>A5</option>
+              <option value="B5">B5</option>
+              <option value="A4">A4</option>
+              <option value="B4">B4</option>
+              <option value="square">정사각</option>
+              <option value="custom">사용자 지정</option>
+            </select>
+            <label class="size-field">가로 <input type="number" id="pageWidthInput" min="180" max="2400" step="1" value="400"></label>
+            <label class="size-field">세로 <input type="number" id="pageHeightInput" min="180" max="3200" step="1" value="565"></label>
+            <select id="pageUnitSelect" title="단위">
+              <option value="px">px</option>
+              <option value="mm">mm</option>
+            </select>
+            <label class="export-check-label" title="쪽 크기를 바꿀 때 컷 위치와 크기를 함께 맞춥니다">
+              <input type="checkbox" id="chkScalePanels" checked> 컷 비율 유지
+            </label>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" id="zoomOutBtn" title="축소">－</button>
+            <span class="zoom-val" id="zoomVal">맞춤</span>
+            <button type="button" id="zoomInBtn" title="확대">＋</button>
+            <button type="button" id="zoomFitBtn">맞춤</button>
+          </div>
+          <div class="export-options-wrap" id="exportWrap">
+            <input type="file" id="importEditHtmlInput" accept=".html" hidden>
+            <button class="save-viewer-btn" type="button" id="exportDropdownBtn">출력 ▾</button>
+            <div class="export-dropdown-panel" id="exportDropdownPanel">
+              <div class="edp-row">
+                <span class="edp-label">불러오기</span>
+                <button class="import-edit-btn" type="button" id="importEditHtmlBtn">편집 HTML</button>
+              </div>
+              <hr class="edp-divider">
+              <div class="edp-row">
+                <span class="edp-label">옵션</span>
+                <label class="export-check-label"><input type="checkbox" id="chkCommentary"> 코멘터리</label>
+                <label class="export-check-label"><input type="checkbox" id="chkEditMode"> 편집 유지</label>
+              </div>
+              <div class="edp-row"><button class="save-viewer-btn full" type="button" id="exportHtmlBtn">HTML 내보내기</button></div>
+              <div class="edp-row"><button class="save-viewer-btn full" type="button" id="exportPdfBtn">PDF 내보내기</button></div>
+              <div class="edp-row"><button class="save-viewer-btn full alt" type="button" id="exportWebpBtn">이미지 내보내기 (WebP)</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="workspace"></div>
+
+      <div id="scenarioEditor">
+        <div class="sce-header">
+          <div class="sce-header-title">시나리오 모드</div>
+          <div class="sce-header-actions">
+            <label class="sce-cut-num-toggle"><input type="checkbox" id="sceCutNumCheck"> 컷 번호</label>
+            <label class="sce-cut-num-toggle"><input type="checkbox" id="sceCutTypeCheck" checked> 컷 종류</label>
+            <button class="sce-add-page-btn" type="button" id="sceAddPageBtn">＋ 쪽 추가</button>
+            <div class="export-options-wrap">
+              <button class="sce-add-page-btn" type="button" id="sceExportDropdownBtn">출력 ▾</button>
+              <div class="export-dropdown-panel" id="sceExportDropdownPanel">
+                <div class="edp-row"><button class="save-viewer-btn full" type="button" id="exportScenarioHtmlBtn">HTML 내보내기</button></div>
+                <div class="edp-row"><button class="save-viewer-btn full" type="button" id="exportScenarioPdfBtn">인쇄 / PDF 저장</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="sce-body" id="sceBody"></div>
+      </div>
+    </main>
+  </div>
+
+  <div id="settingsModal" class="modal-overlay">
+    <div class="modal-content">
+      <div class="modal-header">
+        <span>설정</span>
+        <button class="close-modal-btn" type="button" data-close="settingsModal">✕</button>
+      </div>
+      <div class="settings-columns">
+        <div class="settings-col">
+          <div class="setting-item">
+            <label>테마 컬러</label>
+            <input type="color" id="themePicker" value="#1a2332">
+          </div>
+          <div class="setting-warn">너무 밝은 색을 고르면 사이드바 글자가 잘 안 보일 수 있습니다.</div>
+          <div class="modal-divider"></div>
+          <input type="file" id="loadJsonInput" accept=".json" hidden>
+          <button class="modal-btn btn-json-load" type="button" id="loadJsonBtn">데이터 불러오기 (JSON)</button>
+          <button class="modal-btn btn-json-save" type="button" id="saveJsonBtn">데이터 백업 (JSON)</button>
+          <button class="modal-btn btn-clear-save" type="button" id="clearSaveBtn">자동저장 데이터 삭제</button>
+        </div>
+        <div class="settings-col-divider"></div>
+        <div class="settings-col">
+          <div class="setting-section-title">사이드바 이미지</div>
+          <div class="setting-warn">배경이 투명한 PNG를 권장합니다.</div>
+          <div class="sbi-row">
+            <div class="sbi-preview-wrap" id="sbiPreviewWrap">
+              <div class="sbi-empty" id="sbiEmpty">이미지 없음</div>
+              <img id="sbiPreviewImg" class="sbi-img" alt="" hidden>
+            </div>
+            <div class="sbi-controls" id="sbiControls" hidden>
+              <div class="sbi-control-row">
+                <span class="sbi-label">크기</span>
+                <button class="sbi-step-btn" type="button" id="sbiScaleDown">▼</button>
+                <span class="sbi-val" id="sbiScaleVal">100%</span>
+                <button class="sbi-step-btn" type="button" id="sbiScaleUp">▲</button>
+              </div>
+              <div class="sbi-control-row">
+                <span class="sbi-label">정렬</span>
+                <button class="sbi-align-btn active" type="button" data-align="left">◀</button>
+                <button class="sbi-align-btn" type="button" data-align="center">■</button>
+                <button class="sbi-align-btn" type="button" data-align="right">▶</button>
+              </div>
+            </div>
+          </div>
+          <div class="sbi-btn-row">
+            <input type="file" id="sbiFileInput" accept="image/*" hidden>
+            <button class="sbi-file-btn" type="button" id="sbiPickBtn">이미지 선택</button>
+            <button class="modal-btn btn-clear-save compact" type="button" id="sbiClearBtn">✕</button>
+          </div>
+          <div id="cheerSection" hidden>
+            <div class="modal-divider"></div>
+            <div class="setting-section-title">응원 메시지</div>
+            <div class="setting-item">
+              <label>이미지 클릭 시 응원</label>
+              <label class="inline-check"><input type="checkbox" id="cheerToggle"> 켜기</label>
+            </div>
+            <div id="cheerMsgSection" hidden>
+              <div class="setting-warn">한 줄에 하나씩 입력 (최대 20개)</div>
+              <textarea id="cheerMsgTextarea" class="cheer-messages-textarea" placeholder="응원 멘트를 입력하세요..."></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="projMemoModal" class="modal-overlay">
+    <div class="modal-content narrow">
+      <div class="modal-header">
+        <span id="projMemoTitle">프로젝트 메모</span>
+        <button class="close-modal-btn" type="button" data-close="projMemoModal">✕</button>
+      </div>
+      <textarea id="projMemoTextarea" class="memo-area" placeholder="메모를 입력하세요..."></textarea>
+      <button class="modal-btn theme-btn" type="button" id="saveMemoBtn">저장</button>
+    </div>
+  </div>
+
+  <div id="charModal" class="modal-overlay">
+    <div class="modal-content narrow">
+      <div class="modal-header">
+        <span id="charModalTitle">인물 추가</span>
+        <button class="close-modal-btn" type="button" data-close="charModal">✕</button>
+      </div>
+      <label class="stack-label">이름
+        <input type="text" id="charNameInput" placeholder="인물 이름 입력">
+      </label>
+      <div class="setting-item">
+        <label>대사 색상</label>
+        <input type="color" id="charColorInput" value="#eff6ff">
+      </div>
+      <button class="modal-btn theme-btn" type="button" id="confirmCharBtn">확인</button>
+    </div>
+  </div>
+
+  <div id="searchPanel">
+    <div class="search-header">
+      <input type="text" class="search-input" id="searchInput" placeholder="현재 프로젝트 내 검색 (대사, 장면, 인물명...)" autocomplete="off">
+      <span class="search-count" id="searchCount"></span>
+      <button class="search-close-btn" type="button" id="closeSearchBtn">✕</button>
+    </div>
+    <div class="search-results" id="searchResults">
+      <div class="search-empty">검색어를 입력하세요</div>
+    </div>
+  </div>
+
+  <div id="dialoguePanel">
+    <div class="dlg-header">
+      <div class="dlg-header-title">대사 목록 <span class="dlg-header-count" id="dlgCount">0</span></div>
+      <button class="search-close-btn" type="button" id="closeDialogueBtn">✕</button>
+    </div>
+    <div class="dlg-list" id="dlgList">
+      <div class="dlg-empty">대사가 없습니다</div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <div id="exportProgressModal" class="modal-overlay">
+    <div class="modal-content narrow center">
+      <div id="exportProgressTitle">내보내기 준비 중...</div>
+      <div class="progress-track"><div id="exportProgressBar"></div></div>
+      <div id="exportProgressText">0%</div>
+    </div>
+  </div>
+
+  <div id="shortcuts-hint">
+    <div class="shortcut-title">단축키</div>
+    <div class="shortcut-row"><span class="shortcut-key">Tab</span><span>최근 쪽에 컷 추가</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Delete</span><span>선택 컷 삭제</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Ctrl+C</span><span>컷 복사</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Ctrl+X</span><span>컷 잘라내기</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Ctrl+V</span><span>컷 붙여넣기</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">↑ / ↓</span><span>단락 이동</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Ctrl+Z</span><span>실행 취소</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Ctrl+Shift+Z</span><span>다시 실행</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Ctrl+S</span><span>전체 저장</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Ctrl+F</span><span>검색</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Ctrl+Shift+S</span><span>빠른 HTML 내보내기</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">Esc</span><span>팝업/모달 닫기</span></div>
+    <div class="shortcut-row"><span class="shortcut-key">?</span><span>단축키 목록 토글</span></div>
+    <div class="shortcut-note">대사·효과음 클릭 시 복사 · 쪽 모서리를 끌어 크기 조절</div>
+  </div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
