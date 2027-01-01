@@ -317,6 +317,7 @@
               notes: pd.notes || "",
               isSaved: !!pd.isSaved,
               dynamicItems: pd.dynamicItems || [],
+              spread: !!pd.spread,
             })),
           })),
         })),
@@ -666,8 +667,12 @@
     el.querySelector(".input-type").onchange = (e) => applyCutType(el, e.target.value);
     el.addEventListener("mousedown", (e) => startPanelDrag(e, el, page, panel));
     const ro = new ResizeObserver(() => {
-      panel.width = el.offsetWidth;
-      panel.height = el.offsetHeight;
+      if (!el.offsetParent) return;
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      if (!w || !h) return;
+      panel.width = w;
+      panel.height = h;
     });
     ro.observe(el);
     return el;
@@ -717,7 +722,7 @@
       isThought: !!item.querySelector(".is-thought")?.checked,
       charId: item.querySelector(".char-select")?.value || "",
     }));
-    return {
+    const box = {
       type: el.querySelector(".input-type").value,
       scene: el.querySelector(".input-scene").value,
       action: el.querySelector(".input-action").value,
@@ -726,9 +731,10 @@
       spread: !!el.querySelector(".input-spread")?.checked,
       top: parseFloat(el.style.top) || 0,
       left: (parseFloat(el.style.left) || 0) - (parseFloat(el.dataset.spreadOffsetX) || 0),
-      width: el.offsetWidth,
-      height: el.offsetHeight,
     };
+    if (el.offsetWidth) box.width = el.offsetWidth;
+    if (el.offsetHeight) box.height = el.offsetHeight;
+    return box;
   }
 
   function findPanel(pageId, panelId) {
@@ -1523,7 +1529,7 @@
     $("modeToggleBtn").textContent = mode === "scenario" ? "콘티" : "시나리오";
     $("topMenu").style.display = mode === "scenario" ? "none" : "";
     if (mode === "scenario") renderScenario();
-    else renderPages();
+    else renderPages(true);
   }
 
   function renderDialogueList() {
