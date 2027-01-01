@@ -158,7 +158,7 @@
     return {
       id: uid(),
       top: 10 + offset, left: 10 + offset, width: 240, height: 280, zIndex: ++state.z,
-      type: "", scene: "", action: "", notes: "", isSaved: false, dynamicItems: [],
+      type: "", scene: "", action: "", notes: "", isSaved: false, dynamicItems: [], spread: false,
     };
   }
 
@@ -205,16 +205,21 @@
   }
 
   function syncPanelsFromDom() {
+    const apply = (page, el) => {
+      const panel = page.panels.find((p) => p.id === el.dataset.panelId);
+      if (!panel) return;
+      Object.assign(panel, readPanelDom(el), {
+        isSaved: panel.isSaved || el.querySelector(".view-mode").style.display === "flex",
+      });
+    };
     document.querySelectorAll(".page-wrapper").forEach((wrap) => {
       const page = state.pages.find((p) => p.id === wrap.dataset.pageId);
       if (!page) return;
-      wrap.querySelectorAll(".panel").forEach((el) => {
-        const panel = page.panels.find((p) => p.id === el.dataset.panelId);
-        if (!panel) return;
-        Object.assign(panel, readPanelDom(el), {
-          isSaved: panel.isSaved || el.querySelector(".view-mode").style.display === "flex",
-        });
-      });
+      wrap.querySelectorAll(".panel").forEach((el) => apply(page, el));
+    });
+    document.querySelectorAll(".spread-panel-layer .panel").forEach((el) => {
+      const page = state.pages.find((p) => p.id === el.dataset.spreadOwner);
+      if (page) apply(page, el);
     });
   }
 
@@ -453,14 +458,9 @@
     });
   }
 
-  function renderPages() {
-    if (state.mode === "conti") syncPanelsFromDom();
-    const ws = $("workspace");
-    const binding = currentProject()?.binding || $("bindingSelect").value;
-    const first = $("firstPageSelect").value;
-    ws.innerHTML = "";
-    ws.dataset.binding = binding;
+  function getSpreadPairs() {
     const pages = state.pages;
+    const first = $("firstPageSelect").value;
     let idx = 0;
     const spreads = [];
     if (first === "single" && pages.length) { spreads.push([pages[0]]); idx = 1; }
@@ -468,16 +468,73 @@
       if (idx + 1 < pages.length) { spreads.push([pages[idx], pages[idx + 1]]); idx += 2; }
       else { spreads.push([pages[idx]]); idx++; }
     }
-    spreads.forEach((pair) => {
+    return spreads;
+  }
+
+  function findSpreadPair(pageId) {
+    return getSpreadPairs().find((pair) => pair.length === 2 && pair.some((p) => p.id === pageId)) || null;
+  }
+
+  function visualSpreadPages(pair) {
+    const binding = currentProject()?.binding || $("bindingSelect").value;
+    return binding === "right" ? [pair[1], pair[0]] : pair;
+  }
+
+  function spreadOffsetX(pageId) {
+    const pair = findSpreadPair(pageId);
+    if (!pair) return 0;
+    const visual = visualSpreadPages(pair);
+    return visual[0].id === pageId ? 0 : effectiveSize().w + 6;
+  }
+
+  function renderPages(skipSync) {
+    if (!skipSync && state.mode === "conti") syncPanelsFromDom();
+    const ws = $("workspace");
+    const binding = currentProject()?.binding || $("bindingSelect").value;
+    ws.innerHTML = "";
+    ws.dataset.binding = binding;
+    const pages = state.pages;
+    getSpreadPairs().forEach((pair) => {
       const spread = document.createElement("div");
       spread.className = "spread";
-      const ordered = binding === "right" && pair.length === 2 ? [pair[1], pair[0]] : pair;
+      const ordered = pair.length === 2 ? visualSpreadPages(pair) : pair;
       ordered.forEach((page) => spread.appendChild(renderPage(page)));
+      if (pair.length === 2 && window.innerWidth > 860) mountSpreadPanels(spread, pair);
       ws.appendChild(spread);
     });
     $("pageCountInput").value = pages.length;
     updateCutNumbers();
     applySizeVars();
+  }
+
+  function mountSpreadPanels(spread, pair) {
+    const layer = document.createElement("div");
+    layer.className = "spread-panel-layer";
+    pair.forEach((page) => {
+      page.panels.filter((panel) => panel.spread).forEach((panel) => {
+        const existing = spread.querySelector(`.panel[data-panel-id="${panel.id}"]`);
+        if (existing) existing.remove();
+        const el = renderPanel(page, panel);
+        const offset = spreadOffsetX(page.id);
+        el.dataset.spreadOwner = page.id;
+        el.dataset.spreadOffsetX = String(offset);
+        el.style.left = panel.left + offset + "px";
+        layer.appendChild(el);
+      });
+    });
+    if (layer.childNodes.length) {
+      spread.appendChild(layer);
+      spread.appendChild(spreadGuideLayer());
+    }
+  }
+
+  function spreadGuideLayer() {
+    const guide = document.createElement("div");
+    guide.className = "spread-guide-layer";
+    guide.innerHTML = `
+      <div class="spread-guide-page left"></div>
+      <div class="spread-guide-page right"></div>`;
+    return guide;
   }
 
   function pageNumber(page) {
@@ -509,7 +566,10 @@
         </div>
       </div>`;
     const container = wrap.querySelector(".panel-container");
-    page.panels.forEach((panel) => container.appendChild(renderPanel(page, panel)));
+    page.panels.forEach((panel) => {
+      if (panel.spread && findSpreadPair(page.id) && window.innerWidth > 860) return;
+      container.appendChild(renderPanel(page, panel));
+    });
     wrap.addEventListener("mousedown", () => { state.lastPageId = page.id; }, true);
     wrap.querySelector(".add-panel-btn").onclick = () => addPanel(page.id);
     wrap.querySelector(".insert-page-btn").onclick = () => insertAfter(page.id);
@@ -532,6 +592,7 @@
     el.innerHTML = `
       <div class="cut-badge"></div>
       <div class="panel-actions">
+        <button class="action-btn spread-btn" type="button">펼침</button>
         <button class="action-btn edit-btn" type="button">편집</button>
         <button class="action-btn save-btn" type="button">저장</button>
         <button class="action-btn delete-btn" type="button">삭제</button>
@@ -546,6 +607,7 @@
               <option value="강조 컷">강조 컷</option>
             </select>
           </div>
+          <label class="spread-cut-check"><input type="checkbox" class="input-spread"> 펼침 컷 (두 쪽에 걸쳐 표시)</label>
           <div class="form-group"><label>장면 (배경/상황)</label><textarea class="input-scene"></textarea></div>
           <div class="form-group"><label>인물의 행동</label><textarea class="input-action"></textarea></div>
           <div class="btn-group-dyn">
@@ -561,6 +623,10 @@
     el.querySelector(".input-scene").value = panel.scene || "";
     el.querySelector(".input-action").value = panel.action || "";
     el.querySelector(".input-notes").value = panel.notes || "";
+    const spreadCheck = el.querySelector(".input-spread");
+    spreadCheck.checked = !!panel.spread;
+    spreadCheck.disabled = !findSpreadPair(page.id);
+    if (panel.spread) el.classList.add("panel-spread");
     const list = el.querySelector(".dynamic-list");
     (panel.dynamicItems || []).forEach((item) => list.appendChild(renderDynItem(item)));
     applyCutType(el, panel.type);
@@ -570,6 +636,16 @@
       el.querySelector(".view-mode").style.display = "none";
       el.querySelector(".edit-mode").style.display = "flex";
     }
+    el.querySelector(".spread-btn").onclick = (e) => {
+      e.stopPropagation();
+      snapshot();
+      if (!findSpreadPair(page.id)) return toast("펼침 컷은 마주 보는 두 쪽이 있을 때 사용할 수 있습니다.", "error");
+      panel.spread = !panel.spread;
+      if (panel.spread) fitSpreadPanel(panel, page.id);
+      refreshEditorView(true);
+      scheduleAutoSave();
+    };
+    el.querySelector(".spread-btn").classList.toggle("on", !!panel.spread);
     el.querySelector(".save-btn").onclick = (e) => { e.stopPropagation(); savePanelFromDom(page.id, panel.id, el); };
     el.querySelector(".edit-btn").onclick = (e) => { e.stopPropagation(); editPanelDom(el); };
     el.querySelector(".delete-btn").onclick = (e) => { e.stopPropagation(); removePanel(page.id, panel.id); };
@@ -635,8 +711,9 @@
       action: el.querySelector(".input-action").value,
       notes: el.querySelector(".input-notes").value,
       dynamicItems: items,
+      spread: !!el.querySelector(".input-spread")?.checked,
       top: parseFloat(el.style.top) || 0,
-      left: parseFloat(el.style.left) || 0,
+      left: (parseFloat(el.style.left) || 0) - (parseFloat(el.dataset.spreadOffsetX) || 0),
       width: el.offsetWidth,
       height: el.offsetHeight,
     };
@@ -652,8 +729,24 @@
     const panel = findPanel(pageId, panelId);
     if (!panel) return;
     Object.assign(panel, readPanelDom(el), { isSaved: true });
-    showPanelView(el, state.pages.find((p) => p.id === pageId), panel);
+    if (panel.spread && !findSpreadPair(pageId)) {
+      panel.spread = false;
+      toast("펼침 컷은 마주 보는 두 쪽이 있을 때 사용할 수 있습니다.", "error");
+    }
+    if (panel.spread) fitSpreadPanel(panel, pageId);
+    refreshEditorView(true);
     scheduleAutoSave();
+  }
+
+  function fitSpreadPanel(panel, pageId) {
+    const size = effectiveSize();
+    const offset = spreadOffsetX(pageId);
+    const span = size.w * 2 + 6;
+    if (panel.width < size.w * 0.7) panel.width = size.w + 80;
+    if (panel.width > span - 16) panel.width = span - 16;
+    const spreadLeft = clamp(panel.left + offset, 8, span - panel.width - 8);
+    panel.left = spreadLeft - offset;
+    panel.top = clamp(panel.top, 8, size.h - Math.min(panel.height, size.h - 16));
   }
 
   function showPanelView(el, page, panel) {
@@ -706,9 +799,9 @@
     if (val === "강조 컷") el.classList.add("type-emphasis");
   }
 
-  function refreshEditorView() {
+  function refreshEditorView(skipSync) {
     if (state.mode === "scenario") renderScenario();
-    else renderPages();
+    else renderPages(skipSync);
   }
 
   function addPanel(pageId) {
@@ -743,22 +836,60 @@
     panel.zIndex = ++state.z;
     el.style.zIndex = panel.zIndex;
     const scale = currentScale();
+    const spreadPair = findSpreadPair(page.id);
+    if (spreadPair) {
+      spreadPair.forEach((p) => {
+        const wrap = document.querySelector(`.page-wrapper[data-page-id="${p.id}"]`);
+        wrap?.classList.add("spread-drag-open");
+        wrap?.querySelector(".page-scaler")?.classList.add("allow-overflow");
+        wrap?.querySelector(".panel-container")?.classList.add("allow-overflow");
+      });
+    }
     let x = e.clientX, y = e.clientY;
     const move = (ev) => {
       const dx = (ev.clientX - x) / scale;
       const dy = (ev.clientY - y) / scale;
       x = ev.clientX; y = ev.clientY;
       panel.left += dx; panel.top += dy;
-      el.style.left = panel.left + "px";
+      const offset = parseFloat(el.dataset.spreadOffsetX) || 0;
+      el.style.left = panel.left + offset + "px";
       el.style.top = panel.top + "px";
     };
     const up = () => {
       document.removeEventListener("mousemove", move);
       document.removeEventListener("mouseup", up);
+      document.querySelectorAll(".spread-drag-open, .allow-overflow").forEach((n) => n.classList.remove("spread-drag-open", "allow-overflow"));
+      if (panel.spread && spreadPair) fitSpreadPanel(panel, page.id);
+      else if (spreadPair) transferPanelAcrossSpread(page, panel, el);
+      else scheduleAutoSave();
+      if (panel.spread || spreadPair) refreshEditorView(true);
       scheduleAutoSave();
     };
     document.addEventListener("mousemove", move);
     document.addEventListener("mouseup", up);
+  }
+
+  function transferPanelAcrossSpread(page, panel, el) {
+    const pair = findSpreadPair(page.id);
+    if (!pair) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const target = pair.find((p) => {
+      const box = document.querySelector(`.page-wrapper[data-page-id="${p.id}"] .page`)?.getBoundingClientRect();
+      return box && cx >= box.left && cx <= box.right && cy >= box.top && cy <= box.bottom;
+    });
+    if (!target || target.id === page.id) return;
+    const fromBox = document.querySelector(`.page-wrapper[data-page-id="${page.id}"] .page`).getBoundingClientRect();
+    const toBox = document.querySelector(`.page-wrapper[data-page-id="${target.id}"] .page`).getBoundingClientRect();
+    const scale = currentScale();
+    const src = state.pages.find((p) => p.id === page.id);
+    src.panels = src.panels.filter((p) => p.id !== panel.id);
+    panel.left += (fromBox.left - toBox.left) / scale;
+    panel.top += (fromBox.top - toBox.top) / scale;
+    target.panels.push(panel);
+    state.activePanel = { pageId: target.id, panelId: panel.id };
+    state.lastPageId = target.id;
   }
 
   function addPages(count) {
@@ -926,8 +1057,9 @@
   function scenarioViewHtml(panel, chars, cutNum) {
     let html = `<div class="sce-view-badge-line"><span class="sce-panel-cut-num-badge">컷 ${cutNum}</span>`;
     if (panel.type) html += `<span class="sce-view-cut-badge${scenarioCutClass(panel.type)}">${escapeHtml(panel.type)}</span>`;
+    if (panel.spread) html += `<span class="sce-view-cut-badge type-spread">펼침</span>`;
     html += `</div>`;
-    let hasContent = !!panel.type;
+    let hasContent = !!panel.type || !!panel.spread;
     if (panel.scene) { hasContent = true; html += `<div class="sce-view-scene">${formatPanelText(panel.scene)}</div>`; }
     if (panel.action) { hasContent = true; html += `<div class="sce-view-action">${formatPanelText(panel.action)}</div>`; }
     (panel.dynamicItems || []).forEach((item) => {
@@ -989,6 +1121,7 @@
       scene: el.querySelector(".sce-input-scene")?.value || "",
       action: el.querySelector(".sce-input-action")?.value || "",
       notes: el.querySelector(".sce-input-notes")?.value || "",
+      spread: !!el.querySelector(".sce-input-spread")?.checked,
       isSaved: true,
       dynamicItems: [...el.querySelectorAll(".sce-dyn-item")].map((dyn) => ({
         type: dyn.dataset.type,
@@ -1007,6 +1140,8 @@
     const panel = page && page.panels.find((p) => p.id === el.dataset.panel);
     if (!panel) return;
     Object.assign(panel, readScenarioPanel(el));
+    if (panel.spread && !findSpreadPair(page.id)) panel.spread = false;
+    if (panel.spread) fitSpreadPanel(panel, page.id);
     const chars = currentProject()?.characters || [];
     let cutNum = 1;
     outer: for (const pg of state.pages) {
@@ -1050,6 +1185,7 @@
               </select>
               <button class="sce-edit-save-btn" type="button" data-sce-save>저장</button>
             </div>
+            <label class="spread-cut-check"><input type="checkbox" class="sce-input-spread" ${panel.spread ? "checked" : ""} ${findSpreadPair(page.id) ? "" : "disabled"}> 펼침 컷 (두 쪽에 걸쳐 표시)</label>
             <div class="sce-field"><label>장면 (배경/상황)</label><textarea class="sce-input-scene" rows="2">${escapeHtml(panel.scene || "")}</textarea></div>
             <div class="sce-field"><label>인물의 행동</label><textarea class="sce-input-action" rows="2">${escapeHtml(panel.action || "")}</textarea></div>
             <div class="sce-dyn-list">${(panel.dynamicItems || []).map((item) => scenarioDynHtml(item, chars)).join("")}</div>
@@ -1498,6 +1634,44 @@
   }
   function hideProgress() { $("exportProgressModal").classList.remove("show"); }
 
+  function panelsForExportPage(page) {
+    const pair = findSpreadPair(page.id);
+    const own = page.panels.filter((p) => !p.spread).map((p) => ({ ...p }));
+    if (!pair) return page.panels.map((p) => ({ ...p }));
+    const size = effectiveSize();
+    const extras = [];
+    pair.forEach((owner) => {
+      owner.panels.filter((p) => p.spread).forEach((panel) => {
+        const boxLeft = panel.left + spreadOffsetX(owner.id);
+        const pageLeft = spreadOffsetX(page.id);
+        const localLeft = boxLeft - pageLeft;
+        if (localLeft + panel.width <= 0 || localLeft >= size.w) return;
+        extras.push({ ...panel, left: localLeft });
+      });
+    });
+    return own.concat(extras);
+  }
+
+  function stampSpreadPanelsForExport() {
+    document.querySelectorAll(".spread-export-clone").forEach((n) => n.remove());
+    state.pages.forEach((page) => {
+      const container = document.querySelector(`.page-wrapper[data-page-id="${page.id}"] .panel-container`);
+      if (!container) return;
+      panelsForExportPage(page).filter((p) => p.spread).forEach((panel) => {
+        const src = document.querySelector(`.spread-panel-layer .panel[data-panel-id="${panel.id}"]`)
+          || document.querySelector(`.panel[data-panel-id="${panel.id}"]`);
+        if (!src) return;
+        const clone = src.cloneNode(true);
+        clone.classList.add("spread-export-clone");
+        clone.style.left = panel.left + "px";
+        clone.style.top = panel.top + "px";
+        clone.style.width = panel.width + "px";
+        clone.style.height = panel.height + "px";
+        container.appendChild(clone);
+      });
+    });
+  }
+
   function viewerHtml(editMode, commentary) {
     persistLiveChapter();
     state.pages.forEach((page) => page.panels.forEach((p) => { if (!editMode) p.isSaved = true; }));
@@ -1506,11 +1680,11 @@
     const size = effectiveSize();
     const data = serializeAll();
     const pagesHtml = state.pages.map((page, i) => {
-      const panels = page.panels.map((panel) => {
+      const panels = panelsForExportPage(page).map((panel) => {
         const fake = document.createElement("div");
         fake.innerHTML = `<div class="view-mode"></div>`;
         showPanelView(fake, page, panel);
-        return `<div class="panel" style="top:${panel.top}px;left:${panel.left}px;width:${panel.width}px;height:${panel.height}px;position:absolute;border:2px solid #adb5bd;background:#fff;overflow:auto;padding:8px;">${fake.querySelector(".view-mode").innerHTML}</div>`;
+        return `<div class="panel" style="top:${panel.top}px;left:${panel.left}px;width:${panel.width}px;height:${panel.height}px;position:absolute;border:2px solid #adb5bd;background:#fff;overflow:hidden;padding:8px;">${fake.querySelector(".view-mode").innerHTML}</div>`;
       }).join("");
       const comment = commentary ? `<textarea placeholder="코멘트" style="width:100%;min-height:60px;margin-top:8px;"></textarea>` : "";
       return `<section style="margin:24px auto;width:${size.w}px;"><div style="position:relative;width:${size.w}px;height:${size.h}px;background:#fff;border:1px solid #ddd;">${panels}</div><div>${i + 1}쪽</div>${comment}</section>`;
@@ -1523,24 +1697,73 @@
       </body></html>`;
   }
 
+  function pdfSheets(asSpread) {
+    const size = effectiveSize();
+    if (!asSpread) {
+      return state.pages.map((page) => ({ pages: [page], w: size.w, h: size.h }));
+    }
+    return getSpreadPairs().map((pair) => {
+      const pages = pair.length === 2 ? visualSpreadPages(pair) : pair;
+      return { pages, w: size.w * pages.length, h: size.h };
+    });
+  }
+
+  async function capturePageCanvas(page) {
+    const node = document.querySelector(`.page-wrapper[data-page-id="${page.id}"] .page`);
+    return window.html2canvas(node, {
+      scale: 2,
+      backgroundColor: "#ffffff",
+      ignoreElements: (el) => el.classList?.contains("page-size-label") || el.classList?.contains("page-resize-handle"),
+    });
+  }
+
+  function stitchPageCanvases(canvases) {
+    if (canvases.length === 1) return canvases[0];
+    const canvas = document.createElement("canvas");
+    canvas.width = canvases.reduce((sum, c) => sum + c.width, 0);
+    canvas.height = Math.max(...canvases.map((c) => c.height));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    let x = 0;
+    canvases.forEach((c) => {
+      ctx.drawImage(c, x, 0);
+      x += c.width;
+    });
+    return canvas;
+  }
+
   async function exportPdf() {
     persistLiveChapter();
     progress("PDF 준비 중...", 5);
     await loadLib("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
     await loadLib("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
-    const size = effectiveSize();
+    const asSpread = $("chkPdfSpread").checked;
+    const sheets = pdfSheets(asSpread);
     const { jsPDF } = window.jspdf;
-    const pdf = new jsPDF({ orientation: size.w > size.h ? "l" : "p", unit: "px", format: [size.w, size.h] });
+    const first = sheets[0] || { w: effectiveSize().w, h: effectiveSize().h };
+    const pdf = new jsPDF({ orientation: first.w > first.h ? "l" : "p", unit: "px", format: [first.w, first.h] });
     const prevZoom = state.zoom, prevVal = state.zoomValue;
+    const ws = $("workspace");
+    const prevDisplay = ws.style.display;
+    if (state.mode === "scenario") {
+      ws.style.display = "";
+      renderPages(true);
+    }
     state.zoom = "manual"; state.zoomValue = 1; updateScale();
-    const nodes = state.pages.map((p) => document.querySelector(`.page-wrapper[data-page-id="${p.id}"] .page`));
-    for (let i = 0; i < nodes.length; i++) {
-      progress("PDF 만드는 중...", ((i + 1) / nodes.length) * 100);
-      const canvas = await window.html2canvas(nodes[i], { scale: 2, backgroundColor: "#ffffff" });
-      if (i) pdf.addPage([size.w, size.h], size.w > size.h ? "l" : "p");
-      pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, size.w, size.h);
+    stampSpreadPanelsForExport();
+    for (let i = 0; i < sheets.length; i++) {
+      progress("PDF 만드는 중...", ((i + 1) / sheets.length) * 100);
+      const sheet = sheets[i];
+      const canvases = [];
+      for (const page of sheet.pages) canvases.push(await capturePageCanvas(page));
+      const canvas = stitchPageCanvases(canvases);
+      if (i) pdf.addPage([sheet.w, sheet.h], sheet.w > sheet.h ? "l" : "p");
+      pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, sheet.w, sheet.h);
     }
     pdf.save(`${currentProject().name}_${currentChapter().name}.pdf`);
+    document.querySelectorAll(".spread-export-clone").forEach((n) => n.remove());
+    ws.style.display = prevDisplay;
     state.zoom = prevZoom; state.zoomValue = prevVal; updateScale();
     hideProgress();
   }
@@ -1553,6 +1776,7 @@
     const zip = new window.JSZip();
     const prevZoom = state.zoom, prevVal = state.zoomValue;
     state.zoom = "manual"; state.zoomValue = 1; updateScale();
+    stampSpreadPanelsForExport();
     for (let i = 0; i < state.pages.length; i++) {
       progress("이미지 만드는 중...", ((i + 1) / state.pages.length) * 100);
       const node = document.querySelector(`.page-wrapper[data-page-id="${state.pages[i].id}"] .page`);
@@ -1561,6 +1785,7 @@
       zip.file(`${String(i + 1).padStart(2, "0")}.webp`, blob);
     }
     download(`${currentProject().name}_${currentChapter().name}_images.zip`, await zip.generateAsync({ type: "blob" }));
+    document.querySelectorAll(".spread-export-clone").forEach((n) => n.remove());
     state.zoom = prevZoom; state.zoomValue = prevVal; updateScale();
     hideProgress();
   }
@@ -1798,7 +2023,10 @@
         renderSidebar();
       }
     });
-    window.addEventListener("resize", updateScale);
+    window.addEventListener("resize", () => {
+      updateScale();
+      if (state.mode === "conti") renderPages();
+    });
     document.addEventListener("keydown", (e) => {
       const tag = e.target.tagName;
       const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
