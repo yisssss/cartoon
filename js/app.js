@@ -908,77 +908,222 @@
     persistLiveChapter();
   }
 
+  function scenarioCutClass(type) {
+    if (type === "열린 컷") return " type-open";
+    if (type === "회상 컷") return " type-flashback";
+    if (type === "강조 컷") return " type-emphasis";
+    return "";
+  }
+
+  function scenarioViewHtml(panel, chars, cutNum) {
+    let html = `<div class="sce-view-badge-line"><span class="sce-panel-cut-num-badge">컷 ${cutNum}</span>`;
+    if (panel.type) html += `<span class="sce-view-cut-badge${scenarioCutClass(panel.type)}">${escapeHtml(panel.type)}</span>`;
+    html += `</div>`;
+    let hasContent = !!panel.type;
+    if (panel.scene) { hasContent = true; html += `<div class="sce-view-scene">${formatPanelText(panel.scene)}</div>`; }
+    if (panel.action) { hasContent = true; html += `<div class="sce-view-action">${formatPanelText(panel.action)}</div>`; }
+    (panel.dynamicItems || []).forEach((item) => {
+      if (!(item.text || "").trim()) return;
+      hasContent = true;
+      if (item.type === "sfx") {
+        html += `<div class="sce-view-sfx-row"><span class="sce-view-sfx-label">효과음</span><span class="sce-view-sfx-text">${formatPanelText(item.text)}</span></div>`;
+        return;
+      }
+      const ch = chars.find((c) => c.id === item.charId);
+      const name = ch ? escapeHtml(ch.name) : "";
+      const nameStyle = ch ? ` style="color:${nameColor(ch.color)}"` : "";
+      let body = formatPanelText(item.text);
+      if (item.isThought) body = "（" + body + "）";
+      else if (!item.isNarration) body = "“" + body + "”";
+      const textCls = item.isNarration ? " narration" : item.isThought ? " thought" : "";
+      html += `<div class="sce-view-dialogue-row"><span class="sce-view-char-name"${nameStyle}>${name}</span><span class="sce-view-dlg-text${textCls}"><span class="sce-view-dlg-hl" style="background:${highlightBg(item.color || "#eff6ff")}">${body}</span></span></div>`;
+    });
+    if (panel.notes) { hasContent = true; html += `<div class="sce-view-notes">* ${formatPanelText(panel.notes)}</div>`; }
+    if (!hasContent) html += `<div class="sce-view-notes" style="opacity:0.4">빈 컷</div>`;
+    return html;
+  }
+
+  function scenarioDynHtml(item, chars) {
+    const isDlg = item.type === "dialogue";
+    const color = item.color || (isDlg ? "#eff6ff" : "#fff1f2");
+    const checks = isDlg ? `<div class="sce-dyn-checks">
+      <label><input type="checkbox" class="sce-is-narration" ${item.isNarration ? "checked" : ""}> 나레이션</label>
+      <label><input type="checkbox" class="sce-is-thought" ${item.isThought ? "checked" : ""}> 생각</label>
+    </div>` : "";
+    const charSel = isDlg ? `<select class="sce-dyn-char-select" data-char-id="${escapeAttr(item.charId || "")}">
+      <option value="">인물</option>
+      ${chars.map((c) => `<option value="${c.id}" ${item.charId === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+    </select>` : "";
+    return `<div class="sce-dyn-item" data-type="${item.type}">
+      <div class="sce-dyn-bar">
+        <span class="sce-dyn-label ${isDlg ? "dlg-type-dialogue" : "dlg-type-sfx"}">${isDlg ? "대사" : "효과음"}</span>
+        ${checks}${charSel}
+        <input type="color" class="sce-dyn-color" value="${color}">
+        <button class="sce-dyn-del" type="button">✕</button>
+      </div>
+      <textarea placeholder="${isDlg ? "대사 입력" : "효과음 입력"}">${escapeHtml(item.text || "")}</textarea>
+    </div>`;
+  }
+
+  function bindScenarioDyn(item, chars) {
+    item.querySelector(".sce-dyn-del").onclick = () => item.remove();
+    const sel = item.querySelector(".sce-dyn-char-select");
+    if (sel) sel.onchange = () => {
+      sel.dataset.charId = sel.value;
+      const ch = chars.find((c) => c.id === sel.value);
+      if (ch) item.querySelector(".sce-dyn-color").value = ch.color;
+    };
+  }
+
+  function readScenarioPanel(el) {
+    return {
+      type: el.querySelector(".sce-panel-type-select")?.value || "",
+      scene: el.querySelector(".sce-input-scene")?.value || "",
+      action: el.querySelector(".sce-input-action")?.value || "",
+      notes: el.querySelector(".sce-input-notes")?.value || "",
+      isSaved: true,
+      dynamicItems: [...el.querySelectorAll(".sce-dyn-item")].map((dyn) => ({
+        type: dyn.dataset.type,
+        text: dyn.querySelector("textarea")?.value || "",
+        color: dyn.querySelector(".sce-dyn-color")?.value || "",
+        isNarration: !!dyn.querySelector(".sce-is-narration")?.checked,
+        isThought: !!dyn.querySelector(".sce-is-thought")?.checked,
+        charId: dyn.querySelector(".sce-dyn-char-select")?.value || "",
+      })),
+    };
+  }
+
+  function saveScenarioPanel(el) {
+    if (!el.classList.contains("editing")) return;
+    const page = state.pages.find((p) => p.id === el.dataset.page);
+    const panel = page && page.panels.find((p) => p.id === el.dataset.panel);
+    if (!panel) return;
+    Object.assign(panel, readScenarioPanel(el));
+    const chars = currentProject()?.characters || [];
+    let cutNum = 1;
+    outer: for (const pg of state.pages) {
+      for (const p of pg.panels) {
+        if (p.id === panel.id) break outer;
+        cutNum++;
+      }
+    }
+    el.querySelector(".sce-view").innerHTML = scenarioViewHtml(panel, chars, cutNum);
+    el.classList.remove("editing");
+    scheduleAutoSave();
+  }
+
   function renderScenario() {
-    persistLiveChapter();
     const body = $("sceBody");
-    const showNum = $("sceCutNumCheck").checked;
-    const showType = $("sceCutTypeCheck").checked;
+    const chars = currentProject()?.characters || [];
+    body.classList.toggle("show-cut-nums", $("sceCutNumCheck").checked);
+    body.classList.toggle("hide-cut-types", !$("sceCutTypeCheck").checked);
     let seq = 1;
     body.innerHTML = state.pages.map((page, pageIdx) => {
-      const panels = page.panels.map((panel, panelIdx) => {
+      const panels = page.panels.map((panel) => {
         const n = seq++;
         return `<div class="sce-panel" data-page="${page.id}" data-panel="${panel.id}">
-          <div class="sce-view">
-            <div>${showNum ? `컷 ${n} ` : ""}${showType && panel.type ? panel.type : ""}</div>
-            ${panel.scene ? `<div class="sce-view-line">장면: ${escapeHtml(panel.scene)}</div>` : ""}
-            ${panel.action ? `<div class="sce-view-line">행동: ${escapeHtml(panel.action)}</div>` : ""}
-            ${(panel.dynamicItems || []).map((d) => `<div class="sce-view-line">${d.type === "sfx" ? "효과음" : "대사"}: ${escapeHtml(d.text || "")}</div>`).join("")}
-            ${panel.notes ? `<div class="sce-view-line">메모: ${escapeHtml(panel.notes)}</div>` : ""}
-            <div class="sce-panel-actions">
-              <button type="button" data-sce-edit>편집</button>
-              <button type="button" data-sce-del>삭제</button>
-            </div>
+          <div class="sce-panel-hover-bar">
+            <button type="button" data-sce-edit>편집</button>
+            <button type="button" class="sce-del-panel-btn" data-sce-del>삭제</button>
           </div>
+          <div class="sce-view">${scenarioViewHtml(panel, chars, n)}</div>
           <div class="sce-edit">
-            <select class="sce-type">
-              <option value="">일반 컷</option><option value="열린 컷">열린 컷</option>
-              <option value="회상 컷">회상 컷</option><option value="강조 컷">강조 컷</option>
-            </select>
-            <textarea class="sce-scene" placeholder="장면">${escapeHtml(panel.scene || "")}</textarea>
-            <textarea class="sce-action" placeholder="행동">${escapeHtml(panel.action || "")}</textarea>
-            <textarea class="sce-dialogue" placeholder="대사/효과음은 콘티에서 더 자세히 편집할 수 있습니다. 여기서는 첫 대사만 빠르게 적습니다.">${escapeHtml((panel.dynamicItems[0] && panel.dynamicItems[0].text) || "")}</textarea>
-            <input class="sce-notes" placeholder="특이사항" value="${escapeAttr(panel.notes || "")}">
-            <button type="button" data-sce-save>저장</button>
+            <div class="sce-edit-header">
+              <select class="sce-panel-type-select">
+                <option value="">일반 컷</option>
+                <option value="열린 컷">열린 컷</option>
+                <option value="회상 컷">회상 컷</option>
+                <option value="강조 컷">강조 컷</option>
+              </select>
+              <button class="sce-edit-save-btn" type="button" data-sce-save>저장</button>
+            </div>
+            <div class="sce-field"><label>장면 (배경/상황)</label><textarea class="sce-input-scene" rows="2">${escapeHtml(panel.scene || "")}</textarea></div>
+            <div class="sce-field"><label>인물의 행동</label><textarea class="sce-input-action" rows="2">${escapeHtml(panel.action || "")}</textarea></div>
+            <div class="sce-dyn-list">${(panel.dynamicItems || []).map((item) => scenarioDynHtml(item, chars)).join("")}</div>
+            <div class="sce-dyn-add-btns">
+              <button type="button" data-add-dyn="dialogue">＋ 대사</button>
+              <button type="button" data-add-dyn="sfx">＋ 효과음</button>
+            </div>
+            <div class="sce-field"><label>특이사항</label><input type="text" class="sce-input-notes" value="${escapeAttr(panel.notes || "")}"></div>
           </div>
         </div>`;
-      }).join("") || `<div class="search-empty">컷이 없습니다</div>`;
+      }).join("") || `<div class="sce-page-empty">컷이 없습니다. ＋ 컷 버튼으로 추가하세요.</div>`;
       return `<div class="sce-page" data-page="${page.id}">
-        <div class="sce-page-header"><strong>${pageIdx + 1}쪽</strong>
-          <span>
+        <div class="sce-page-header">
+          <div class="sce-page-title"><span class="sce-fold-icon">▼</span> ${pageIdx + 1}쪽</div>
+          <div class="sce-page-actions">
             <button type="button" data-sce-add="${page.id}">＋ 컷</button>
-            <button type="button" data-sce-delpage="${page.id}">쪽 삭제</button>
-          </span>
+            <button type="button" class="sce-del-page-btn" data-sce-delpage="${page.id}">쪽 삭제</button>
+          </div>
         </div>
         <div class="sce-page-body">${panels}</div>
       </div>`;
-    }).join("");
+    }).join("") || `<div class="sce-page-empty">페이지가 없습니다.</div>`;
+
     body.querySelectorAll(".sce-panel").forEach((el) => {
       const page = state.pages.find((p) => p.id === el.dataset.page);
       const panel = page.panels.find((p) => p.id === el.dataset.panel);
-      el.querySelector(".sce-type").value = panel.type || "";
-      el.querySelector("[data-sce-edit]").onclick = () => el.classList.add("editing");
-      el.querySelector("[data-sce-del]").onclick = () => { removePanel(page.id, panel.id); renderScenario(); };
-      el.querySelector("[data-sce-save]").onclick = () => {
-        snapshot();
-        panel.type = el.querySelector(".sce-type").value;
-        panel.scene = el.querySelector(".sce-scene").value;
-        panel.action = el.querySelector(".sce-action").value;
-        panel.notes = el.querySelector(".sce-notes").value;
-        const text = el.querySelector(".sce-dialogue").value;
-        if (text) {
-          if (!panel.dynamicItems.length) panel.dynamicItems.push({ type: "dialogue", text, color: "#eff6ff" });
-          else panel.dynamicItems[0].text = text;
-        }
-        panel.isSaved = true;
-        renderScenario();
-        scheduleAutoSave();
+      el.querySelector(".sce-panel-type-select").value = panel.type || "";
+      el.querySelectorAll(".sce-dyn-item").forEach((item) => bindScenarioDyn(item, chars));
+      el.querySelector("[data-sce-edit]").onclick = () => {
+        body.querySelectorAll(".sce-panel.editing").forEach((other) => { if (other !== el) saveScenarioPanel(other); });
+        el.classList.add("editing");
+        el.querySelector(".sce-edit textarea")?.focus();
+      };
+      el.querySelector("[data-sce-del]").onclick = () => { readScenarioDom(); removePanel(page.id, panel.id); renderScenario(); };
+      el.querySelector("[data-sce-save]").onclick = () => { snapshot(); saveScenarioPanel(el); };
+      el.querySelectorAll("[data-add-dyn]").forEach((btn) => {
+        btn.onclick = () => {
+          const list = el.querySelector(".sce-dyn-list");
+          const wrap = document.createElement("div");
+          wrap.innerHTML = scenarioDynHtml({ type: btn.dataset.addDyn, text: "", color: btn.dataset.addDyn === "dialogue" ? "#eff6ff" : "#fff1f2" }, chars);
+          const item = wrap.firstElementChild;
+          bindScenarioDyn(item, chars);
+          list.appendChild(item);
+          item.querySelector("textarea").focus();
+        };
+      });
+    });
+    body.querySelectorAll(".sce-page-header").forEach((header) => {
+      header.onclick = (e) => {
+        if (e.target.closest("button")) return;
+        header.closest(".sce-page").classList.toggle("folded");
       };
     });
-    body.querySelectorAll("[data-sce-add]").forEach((btn) => btn.onclick = () => { addPanel(btn.dataset.sceAdd); renderScenario(); });
-    body.querySelectorAll("[data-sce-delpage]").forEach((btn) => btn.onclick = () => { deletePage(btn.dataset.sceDelpage); renderScenario(); });
+    body.querySelectorAll("[data-sce-add]").forEach((btn) => btn.onclick = (e) => {
+      e.stopPropagation();
+      readScenarioDom();
+      addPanel(btn.dataset.sceAdd);
+      renderScenario();
+    });
+    body.querySelectorAll("[data-sce-delpage]").forEach((btn) => btn.onclick = (e) => {
+      e.stopPropagation();
+      readScenarioDom();
+      deletePage(btn.dataset.sceDelpage);
+      renderScenario();
+    });
   }
 
-  function readScenarioDom() {}
+  function readScenarioDom() {
+    const body = $("sceBody");
+    if (!body || !body.querySelector(".sce-panel")) return;
+    body.querySelectorAll(".sce-panel.editing").forEach((el) => {
+      const page = state.pages.find((p) => p.id === el.dataset.page);
+      const panel = page && page.panels.find((p) => p.id === el.dataset.panel);
+      if (panel) Object.assign(panel, readScenarioPanel(el));
+    });
+  }
+
+  function refreshScenarioChars() {
+    if (state.mode !== "scenario") return;
+    const editing = [...document.querySelectorAll(".sce-panel.editing")].map((el) => el.dataset.panel);
+    readScenarioDom();
+    renderScenario();
+    editing.forEach((id) => {
+      const el = document.querySelector(`.sce-panel[data-panel="${id}"]`);
+      if (el) el.classList.add("editing");
+    });
+  }
 
   function setMode(mode) {
     persistLiveChapter();
@@ -1262,8 +1407,9 @@
       loadAll(JSON.parse(raw));
       e.target.value = "";
     };
-    $("sceAddPageBtn").onclick = () => { addPages(1); renderScenario(); };
-    $("sceCutNumCheck").onchange = $("sceCutTypeCheck").onchange = renderScenario;
+    $("sceAddPageBtn").onclick = () => { readScenarioDom(); addPages(1); renderScenario(); };
+    $("sceCutNumCheck").onchange = () => $("sceBody").classList.toggle("show-cut-nums", $("sceCutNumCheck").checked);
+    $("sceCutTypeCheck").onchange = () => $("sceBody").classList.toggle("hide-cut-types", !$("sceCutTypeCheck").checked);
     $("exportScenarioHtmlBtn").onclick = exportScenarioHtml;
     $("exportScenarioPdfBtn").onclick = () => window.print();
     $("themePicker").oninput = (e) => applyTheme(e.target.value);
@@ -1312,6 +1458,7 @@
       } else proj.characters.push({ id: uid(), name, color: $("charColorInput").value });
       $("charModal").classList.remove("show");
       renderSidebar();
+      refreshScenarioChars();
       scheduleAutoSave();
     };
     document.querySelectorAll("[data-close]").forEach((btn) => btn.onclick = () => $(btn.dataset.close).classList.remove("show"));
@@ -1372,6 +1519,7 @@
         const proj = state.projects.find((p) => p.id === pid);
         proj.characters = proj.characters.filter((c) => c.id !== cid);
         renderSidebar();
+        refreshScenarioChars();
       }
     });
     document.addEventListener("change", (e) => {
