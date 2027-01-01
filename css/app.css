@@ -235,11 +235,18 @@ button, input, select, textarea { font-family: inherit; }
 .panel.type-open { border-color: #ced4da; border-style: dashed; }
 .panel.type-flashback { background: #efefef; }
 .panel.type-emphasis { border-color: var(--accent); }
+.panel.type-narration {
+  background: rgba(255,255,255,0.94);
+  border: 1px solid #0f766e;
+  min-width: 48px; min-height: 28px;
+  box-shadow: 0 2px 8px rgba(15,23,42,0.16);
+}
 .cut-badge {
   position: absolute; top: 3px; left: 3px; background: #1a1a1a; color: white;
   padding: 1px 6px; font-size: 0.58em; border-radius: 3px; display: none; z-index: 5; font-weight: 700;
 }
 .panel.type-emphasis .cut-badge { background: var(--accent); }
+.panel.type-narration .cut-badge { background: #0f766e; }
 .panel.type-flashback .cut-badge { background: var(--theme-primary); }
 .cut-seq-badge {
   position: absolute; bottom: 5px; right: 5px; background: rgba(26,35,50,0.7); color: white;
@@ -253,6 +260,7 @@ button, input, select, textarea { font-family: inherit; }
 .action-btn { padding: 3px 7px; font-size: 0.7em; border: 0; border-radius: 4px; cursor: pointer; color: white; font-weight: 700; }
 .save-btn { background: #166534; }
 .edit-btn { background: #c2410c; }
+.copy-btn { background: #334155; }
 .spread-btn { background: #0f766e; }
 .spread-btn.on { outline: 2px solid #99f6e4; }
 .delete-btn { background: var(--accent); }
@@ -292,7 +300,14 @@ textarea { resize: vertical; min-height: 40px; }
   background: rgba(248,249,250,0.92); padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border);
   width: calc(var(--page-w) * 1px * var(--page-scale));
 }
-.add-panel-btn, .insert-page-btn, .ctrl-btn { background: transparent; border: 0; cursor: pointer; color: var(--text-muted); font-weight: 600; font-size: 0.8em; }
+.add-panel-btn, .insert-page-btn, .paste-panel-btn, .ctrl-btn { background: transparent; border: 0; cursor: pointer; color: var(--text-muted); font-weight: 600; font-size: 0.8em; }
+.view-item[data-copy],
+.sce-view-scene[data-copy], .sce-view-action[data-copy], .sce-view-notes[data-copy],
+.sce-view-dialogue-row[data-copy], .sce-view-sfx-text[data-copy] { cursor: pointer; }
+.view-item[data-copy]:hover, .sce-view-scene[data-copy]:hover, .sce-view-action[data-copy]:hover,
+.sce-view-notes[data-copy]:hover, .sce-view-dialogue-row[data-copy]:hover, .sce-view-sfx-text[data-copy]:hover {
+  background: rgba(15, 118, 110, 0.08);
+}
 .ctrl-btn { background: white; border: 1px solid var(--border); border-radius: 3px; padding: 2px 6px; }
 .del-page-btn { color: var(--accent); }
 .page-controls { display: flex; align-items: center; gap: 4px; font-size: 0.78em; color: var(--text-muted); }
@@ -467,6 +482,7 @@ textarea { resize: vertical; min-height: 40px; }
 .sce-view-cut-badge.type-open { background: #059669; }
 .sce-view-cut-badge.type-flashback { background: #7c3aed; }
 .sce-view-cut-badge.type-emphasis { background: var(--accent); }
+.sce-view-cut-badge.type-narration { background: #0f766e; }
 .sce-body.hide-cut-types .sce-view-cut-badge { visibility: hidden; }
 .sce-view-scene { font-weight: 700; color: #14532d; margin: 2px 0; }
 .sce-view-action { font-weight: 700; color: #713f12; margin: 2px 0; }

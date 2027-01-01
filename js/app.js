@@ -40,6 +40,7 @@
     cheer: { enabled: false, messages: ["오늘도 한 컷씩!"] },
     autoSaveTimer: null,
     z: 10,
+    scrollMemory: { conti: 0, scenario: 0 },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -204,8 +205,18 @@
     if ($("dialoguePanel").classList.contains("open")) renderDialogueList();
   }
 
+  function contiDomReadable() {
+    return state.mode === "conti" && $("workspace") && $("workspace").style.display !== "none";
+  }
+
+  function panelPageIdFromEl(el) {
+    return el?.dataset.spreadOwner || el?.closest(".page-wrapper")?.dataset.pageId || "";
+  }
+
   function syncPanelsFromDom() {
+    if (!contiDomReadable()) return;
     const apply = (page, el) => {
+      if (!el || el.classList.contains("spread-export-clone") || !el.querySelector(".input-type")) return;
       const panel = page.panels.find((p) => p.id === el.dataset.panelId);
       if (!panel) return;
       Object.assign(panel, readPanelDom(el), {
@@ -223,21 +234,132 @@
     });
   }
 
-  function applyPanelLayers() {
-    let z = 10;
-    state.pages.forEach((page) => {
-      page.panels.forEach((panel) => {
-        panel.zIndex = z++;
-      });
-    });
-    state.z = z;
+  function commitContiPanel(el) {
+    if (!contiDomReadable() || !el || el.classList.contains("spread-export-clone")) return;
+    const panel = findPanel(panelPageIdFromEl(el), el.dataset.panelId);
+    if (!panel || !el.querySelector(".input-type")) return;
+    Object.assign(panel, readPanelDom(el));
+    scheduleAutoSave();
   }
 
-  function persistLiveChapter() {
+  function applyPanelLayers() {
+    let z = 10;
+    let narr = 20000;
+    state.pages.forEach((page) => {
+      page.panels.forEach((panel) => {
+        panel.zIndex = panel.type === "나레이션" ? narr++ : z++;
+      });
+    });
+    state.z = Math.max(z, narr);
+  }
+
+  function narrationLines(panel) {
+    const lines = [];
+    const push = (text) => String(text || "").split("\n").forEach((line) => lines.push(line));
+    push(panel.scene);
+    push(panel.action);
+    (panel.dynamicItems || []).forEach((item) => push(item.text));
+    push(panel.notes);
+    const filled = lines.filter((line) => line.trim());
+    return filled.length ? filled : ["나레이션"];
+  }
+
+  function fitNarrationSize(panel) {
+    const lines = narrationLines(panel);
+    const ctx = fitNarrationSize.ctx || (fitNarrationSize.ctx = document.createElement("canvas").getContext("2d"));
+    ctx.font = '700 13px "Noto Sans KR", sans-serif';
+    const textW = Math.max(...lines.map((line) => ctx.measureText(line).width));
+    const size = effectiveSize();
+    panel.width = clamp(Math.ceil(textW + 32), 72, Math.max(72, size.w - 16));
+    panel.height = clamp(lines.length * 22 + 20, 36, Math.max(36, size.h - 16));
+  }
+
+  function rememberScroll() {
+    if (state.mode === "conti") state.scrollMemory.conti = $("main-content")?.scrollTop || 0;
+    else state.scrollMemory.scenario = $("sceBody")?.scrollTop || 0;
+  }
+
+  function recallScroll() {
+    const apply = () => {
+      const main = $("main-content");
+      if (!main) return;
+      if (state.mode === "conti") main.scrollTop = state.scrollMemory.conti || 0;
+      else {
+        main.scrollTop = 0;
+        const body = $("sceBody");
+        if (body) body.scrollTop = state.scrollMemory.scenario || 0;
+      }
+    };
+    apply();
+    requestAnimationFrame(apply);
+  }
+
+  async function copyPlainText(text) {
+    const value = String(text ?? "");
+    if (!value.trim()) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      toast("복사했습니다.");
+    } catch {
+      toast("복사에 실패했습니다.", "error");
+    }
+  }
+
+  function bindCopyables(root) {
+    root.querySelectorAll("[data-copy]").forEach((node) => {
+      node.onclick = (e) => {
+        e.stopPropagation();
+        copyPlainText(node.dataset.copy);
+      };
+    });
+  }
+
+  function copySelectedCut(pageId, panelId) {
+    const pid = pageId || state.activePanel?.pageId;
+    const id = panelId || state.activePanel?.panelId;
+    const panel = findPanel(pid, id);
+    if (!panel) return toast("복사할 컷을 선택하세요.", "error");
+    state.copied = { data: clonePanel(panel), cut: false };
+    state.activePanel = { pageId: pid, panelId: id };
+    state.lastPageId = pid;
+    toast("컷을 복사했습니다.");
+  }
+
+  function pasteCut(pageId) {
+    if (!state.copied?.data) return toast("붙여넣을 컷이 없습니다.", "error");
+    snapshot();
+    const page = state.pages.find((p) => p.id === (pageId || state.lastPageId)) || state.pages[state.pages.length - 1];
+    if (!page) return;
+    const np = clonePanel(state.copied.data);
+    np.id = uid();
+    np.left = (Number(np.left) || 10) + 16;
+    np.top = (Number(np.top) || 10) + 16;
+    if (np.type === "나레이션") fitNarrationSize(np);
+    let insertAt = page.panels.length;
+    if (state.activePanel?.pageId === page.id) {
+      const i = page.panels.findIndex((p) => p.id === state.activePanel.panelId);
+      if (i >= 0) insertAt = i + 1;
+    }
+    page.panels.splice(insertAt, 0, np);
+    if (state.copied.cut && state.copied.from) {
+      const src = state.pages.find((p) => p.id === state.copied.from.pageId);
+      if (src) src.panels = src.panels.filter((p) => p.id !== state.copied.from.panelId);
+      state.copied = null;
+    }
+    state.activePanel = { pageId: page.id, panelId: np.id };
+    state.lastPageId = page.id;
+    refreshEditorView(true);
+    scheduleAutoSave();
+    toast("컷을 붙여넣었습니다.");
+  }
+
+  function persistLiveChapter({ sync = true } = {}) {
     const ch = currentChapter();
     if (!ch) return;
-    if (state.mode === "scenario") readScenarioDom();
-    else syncPanelsFromDom();
+    if (sync) {
+      if (state.mode === "scenario") readScenarioDom();
+      else syncPanelsFromDom();
+    }
     applyPanelLayers();
     ch.pages = state.pages.map((page) => ({ id: page.id, panels: page.panels.map(clonePanel) }));
     ch.binding = $("bindingSelect").value;
@@ -500,7 +622,9 @@
   }
 
   function renderPages(skipSync) {
-    if (!skipSync && state.mode === "conti") syncPanelsFromDom();
+    const main = $("main-content");
+    const keepScroll = state.mode === "conti" ? main?.scrollTop : null;
+    if (!skipSync) syncPanelsFromDom();
     applyPanelLayers();
     const ws = $("workspace");
     const binding = currentProject()?.binding || $("bindingSelect").value;
@@ -512,26 +636,52 @@
       spread.className = "spread";
       const ordered = pair.length === 2 ? visualSpreadPages(pair) : pair;
       ordered.forEach((page) => spread.appendChild(renderPage(page)));
-      if (pair.length === 2 && window.innerWidth > 860) mountSpreadPanels(spread, pair);
+      if (pairUsesSpreadLayer(pair)) mountSpreadPanels(spread, pair);
       ws.appendChild(spread);
     });
     $("pageCountInput").value = pages.length;
     updateCutNumbers();
     applySizeVars();
+    if (keepScroll != null && main) main.scrollTop = keepScroll;
+  }
+
+  function pairUsesSpreadLayer(pair) {
+    return pair.length === 2 && window.innerWidth > 860 && pair.some((page) => page.panels.some((panel) => panel.spread));
+  }
+
+  function clipPanelToPage(el, pageOffset) {
+    const size = effectiveSize();
+    const left = parseFloat(el.style.left) || 0;
+    const top = parseFloat(el.style.top) || 0;
+    const w = parseFloat(el.style.width) || el.offsetWidth;
+    const h = parseFloat(el.style.height) || el.offsetHeight;
+    const insetTop = Math.max(0, -top);
+    const insetLeft = Math.max(0, pageOffset - left);
+    const insetRight = Math.max(0, left + w - (pageOffset + size.w));
+    const insetBottom = Math.max(0, top + h - size.h);
+    el.style.clipPath = (insetTop || insetLeft || insetRight || insetBottom)
+      ? `inset(${insetTop}px ${insetRight}px ${insetBottom}px ${insetLeft}px)`
+      : "";
   }
 
   function mountSpreadPanels(spread, pair) {
     const layer = document.createElement("div");
     layer.className = "spread-panel-layer";
-    pair.forEach((page) => {
-      page.panels.filter((panel) => panel.spread).forEach((panel) => {
+    const size = effectiveSize();
+    visualSpreadPages(pair).forEach((page, visualIdx) => {
+      const pageOffset = visualIdx === 0 ? 0 : size.w + 6;
+      page.panels.forEach((panel) => {
         const existing = spread.querySelector(`.panel[data-panel-id="${panel.id}"]`);
         if (existing) existing.remove();
         const el = renderPanel(page, panel);
-        const offset = spreadOffsetX(page.id);
+        const offset = panel.spread ? spreadOffsetX(page.id) : pageOffset;
         el.dataset.spreadOwner = page.id;
         el.dataset.spreadOffsetX = String(offset);
         el.style.left = panel.left + offset + "px";
+        if (!panel.spread) {
+          el.dataset.pageClip = "1";
+          clipPanelToPage(el, offset);
+        }
         layer.appendChild(el);
       });
     });
@@ -570,6 +720,7 @@
         <div>
           <button class="add-panel-btn" type="button">＋ 컷 추가</button>
           <button class="insert-page-btn" type="button">↓ 쪽 삽입</button>
+          <button class="paste-panel-btn" type="button">붙여넣기</button>
         </div>
         <div class="page-controls">
           <span class="page-num"><strong>${pageNumber(page)}</strong> 쪽</span>
@@ -580,11 +731,13 @@
       </div>`;
     const container = wrap.querySelector(".panel-container");
     page.panels.forEach((panel) => {
-      if (panel.spread && findSpreadPair(page.id) && window.innerWidth > 860) return;
+      const pair = findSpreadPair(page.id);
+      if (pair && pairUsesSpreadLayer(pair)) return;
       container.appendChild(renderPanel(page, panel));
     });
     wrap.addEventListener("mousedown", () => { state.lastPageId = page.id; }, true);
     wrap.querySelector(".add-panel-btn").onclick = () => addPanel(page.id);
+    wrap.querySelector(".paste-panel-btn").onclick = () => pasteCut(page.id);
     wrap.querySelector(".insert-page-btn").onclick = () => insertAfter(page.id);
     wrap.querySelector("[data-move='-1']").onclick = () => movePage(page.id, -1);
     wrap.querySelector("[data-move='1']").onclick = () => movePage(page.id, 1);
@@ -606,6 +759,7 @@
       <div class="cut-badge"></div>
       <div class="panel-actions">
         <button class="action-btn spread-btn" type="button">펼침</button>
+        <button class="action-btn copy-btn" type="button">복사</button>
         <button class="action-btn edit-btn" type="button">편집</button>
         <button class="action-btn save-btn" type="button">저장</button>
         <button class="action-btn delete-btn" type="button">삭제</button>
@@ -618,6 +772,7 @@
               <option value="열린 컷">열린 컷</option>
               <option value="회상 컷">회상 컷</option>
               <option value="강조 컷">강조 컷</option>
+              <option value="나레이션">나레이션</option>
             </select>
           </div>
           <label class="spread-cut-check"><input type="checkbox" class="input-spread"> 펼침 컷 (두 쪽에 걸쳐 표시)</label>
@@ -654,17 +809,41 @@
       snapshot();
       if (!findSpreadPair(page.id)) return toast("펼침 컷은 마주 보는 두 쪽이 있을 때 사용할 수 있습니다.", "error");
       panel.spread = !panel.spread;
+      const spreadBox = el.querySelector(".input-spread");
+      if (spreadBox) spreadBox.checked = panel.spread;
       if (panel.spread) fitSpreadPanel(panel, page.id);
       refreshEditorView(true);
       scheduleAutoSave();
     };
     el.querySelector(".spread-btn").classList.toggle("on", !!panel.spread);
+    el.querySelector(".copy-btn").onclick = (e) => { e.stopPropagation(); copySelectedCut(page.id, panel.id); };
     el.querySelector(".save-btn").onclick = (e) => { e.stopPropagation(); savePanelFromDom(page.id, panel.id, el); };
     el.querySelector(".edit-btn").onclick = (e) => { e.stopPropagation(); editPanelDom(el); };
     el.querySelector(".delete-btn").onclick = (e) => { e.stopPropagation(); removePanel(page.id, panel.id); };
-    el.querySelector("[data-add='dialogue']").onclick = () => list.appendChild(renderDynItem({ type: "dialogue", text: "", color: "#eff6ff" }));
-    el.querySelector("[data-add='sfx']").onclick = () => list.appendChild(renderDynItem({ type: "sfx", text: "", color: "#fff1f2" }));
-    el.querySelector(".input-type").onchange = (e) => applyCutType(el, e.target.value);
+    el.querySelector("[data-add='dialogue']").onclick = () => {
+      list.appendChild(renderDynItem({ type: "dialogue", text: "", color: "#eff6ff" }));
+      commitContiPanel(el);
+    };
+    el.querySelector("[data-add='sfx']").onclick = () => {
+      list.appendChild(renderDynItem({ type: "sfx", text: "", color: "#fff1f2" }));
+      commitContiPanel(el);
+    };
+    el.querySelector(".input-type").onchange = (e) => {
+      applyCutType(el, e.target.value);
+      commitContiPanel(el);
+      if (e.target.value === "나레이션") {
+        fitNarrationSize(panel);
+        el.style.width = panel.width + "px";
+        el.style.height = panel.height + "px";
+      }
+      applyPanelLayers();
+      document.querySelectorAll(".panel[data-panel-id]").forEach((node) => {
+        const owner = findPanel(panelPageIdFromEl(node), node.dataset.panelId);
+        if (owner) node.style.zIndex = owner.zIndex;
+      });
+    };
+    el.addEventListener("input", () => commitContiPanel(el));
+    el.addEventListener("change", () => commitContiPanel(el));
     el.addEventListener("mousedown", (e) => startPanelDrag(e, el, page, panel));
     const ro = new ResizeObserver(() => {
       if (!el.offsetParent) return;
@@ -673,6 +852,7 @@
       if (!w || !h) return;
       panel.width = w;
       panel.height = h;
+      if (el.dataset.pageClip) clipPanelToPage(el, parseFloat(el.dataset.spreadOffsetX) || 0);
     });
     ro.observe(el);
     return el;
@@ -704,7 +884,11 @@
         </div>
       </div>
       <textarea placeholder="${item.type === "dialogue" ? "대사 입력" : "효과음 입력"}">${escapeHtml(item.text || "")}</textarea>`;
-    box.querySelector(".dynitem-del").onclick = () => box.remove();
+    box.querySelector(".dynitem-del").onclick = () => {
+      const panelEl = box.closest(".panel");
+      box.remove();
+      if (panelEl) commitContiPanel(panelEl);
+    };
     const sel = box.querySelector(".char-select");
     if (sel) sel.onchange = () => {
       const ch = chars.find((c) => c.id === sel.value);
@@ -752,6 +936,8 @@
       toast("펼침 컷은 마주 보는 두 쪽이 있을 때 사용할 수 있습니다.", "error");
     }
     if (panel.spread) fitSpreadPanel(panel, pageId);
+    if (panel.type === "나레이션") fitNarrationSize(panel);
+    persistLiveChapter({ sync: false });
     refreshEditorView(true);
     scheduleAutoSave();
   }
@@ -770,8 +956,8 @@
   function showPanelView(el, page, panel) {
     const chars = currentProject()?.characters || [];
     let html = "";
-    if (panel.scene) html += `<div class="view-item view-scene">${formatPanelText(panel.scene)}</div>`;
-    if (panel.action) html += `<div class="view-item view-action">${formatPanelText(panel.action)}</div>`;
+    if (panel.scene) html += `<div class="view-item view-scene" data-copy="${escapeAttr(panel.scene)}">${formatPanelText(panel.scene)}</div>`;
+    if (panel.action) html += `<div class="view-item view-action" data-copy="${escapeAttr(panel.action)}">${formatPanelText(panel.action)}</div>`;
     const dyn = (panel.dynamicItems || []).filter((d) => (d.text || "").trim()).map((d) => {
       if (d.type === "dialogue") {
         const ch = chars.find((c) => c.id === d.charId);
@@ -784,22 +970,32 @@
       return `<div class="view-item view-sfx" data-copy="${escapeAttr(d.text)}" style="border-left-color:${d.color}">${formatPanelText(d.text)}</div>`;
     }).join("");
     if (dyn) html += (html ? `<div class="view-divider"></div>` : "") + dyn;
-    if (panel.notes) html += `<div class="view-item view-notes">* ${formatPanelText(panel.notes)}</div>`;
+    if (panel.notes) html += `<div class="view-item view-notes" data-copy="${escapeAttr(panel.notes)}">* ${formatPanelText(panel.notes)}</div>`;
     if (!html) html = `<div class="view-item view-empty">내용 없음</div>`;
     el.querySelector(".view-mode").innerHTML = html;
     el.querySelector(".view-mode").style.display = "flex";
     el.querySelector(".edit-mode").style.display = "none";
     el.querySelector(".save-btn").style.display = "none";
     el.querySelector(".edit-btn").style.display = "inline-block";
-    el.querySelectorAll("[data-copy]").forEach((n) => {
-      n.onclick = async (e) => {
-        e.stopPropagation();
-        try { await navigator.clipboard.writeText(n.dataset.copy); toast("복사했습니다."); } catch { toast("복사에 실패했습니다.", "error"); }
-      };
-    });
+    bindCopyables(el.querySelector(".view-mode"));
+  }
+
+  function fillPanelForm(el, panel) {
+    el.querySelector(".input-type").value = panel.type || "";
+    el.querySelector(".input-scene").value = panel.scene || "";
+    el.querySelector(".input-action").value = panel.action || "";
+    el.querySelector(".input-notes").value = panel.notes || "";
+    const spreadCheck = el.querySelector(".input-spread");
+    if (spreadCheck) spreadCheck.checked = !!panel.spread;
+    const list = el.querySelector(".dynamic-list");
+    list.innerHTML = "";
+    (panel.dynamicItems || []).forEach((item) => list.appendChild(renderDynItem(item)));
+    applyCutType(el, panel.type);
   }
 
   function editPanelDom(el) {
+    const panel = findPanel(panelPageIdFromEl(el), el.dataset.panelId);
+    if (panel) fillPanelForm(el, panel);
     el.querySelector(".edit-mode").style.display = "flex";
     el.querySelector(".view-mode").style.display = "none";
     el.querySelector(".edit-btn").style.display = "none";
@@ -808,18 +1004,21 @@
 
   function applyCutType(el, val) {
     const badge = el.querySelector(".cut-badge");
-    el.classList.remove("type-open", "type-flashback", "type-emphasis");
+    el.classList.remove("type-open", "type-flashback", "type-emphasis", "type-narration");
     if (!val) { badge.style.display = "none"; return; }
     badge.textContent = val;
     badge.style.display = "block";
     if (val === "열린 컷") el.classList.add("type-open");
     if (val === "회상 컷") el.classList.add("type-flashback");
     if (val === "강조 컷") el.classList.add("type-emphasis");
+    if (val === "나레이션") el.classList.add("type-narration");
   }
 
   function refreshEditorView(skipSync) {
-    if (state.mode === "scenario") renderScenario();
-    else renderPages(skipSync);
+    if (state.mode === "scenario") {
+      readScenarioDom();
+      renderScenario();
+    } else renderPages(skipSync);
   }
 
   function addPanel(pageId) {
@@ -844,7 +1043,7 @@
 
   function startPanelDrag(e, el, page, panel) {
     const tag = e.target.tagName.toLowerCase();
-    if (["button", "input", "select", "textarea"].includes(tag)) return;
+    if (["button", "input", "select", "textarea"].includes(tag) || e.target.closest("[data-copy]")) return;
     const rect = el.getBoundingClientRect();
     if (e.clientX > rect.right - 18 && e.clientY > rect.bottom - 18) return;
     document.querySelectorAll(".panel-selected").forEach((n) => n.classList.remove("panel-selected"));
@@ -1067,6 +1266,7 @@
     if (type === "열린 컷") return " type-open";
     if (type === "회상 컷") return " type-flashback";
     if (type === "강조 컷") return " type-emphasis";
+    if (type === "나레이션") return " type-narration";
     return "";
   }
 
@@ -1076,13 +1276,13 @@
     if (panel.spread) html += `<span class="sce-view-cut-badge type-spread">펼침</span>`;
     html += `</div>`;
     let hasContent = !!panel.type || !!panel.spread;
-    if (panel.scene) { hasContent = true; html += `<div class="sce-view-scene">${formatPanelText(panel.scene)}</div>`; }
-    if (panel.action) { hasContent = true; html += `<div class="sce-view-action">${formatPanelText(panel.action)}</div>`; }
+    if (panel.scene) { hasContent = true; html += `<div class="sce-view-scene" data-copy="${escapeAttr(panel.scene)}">${formatPanelText(panel.scene)}</div>`; }
+    if (panel.action) { hasContent = true; html += `<div class="sce-view-action" data-copy="${escapeAttr(panel.action)}">${formatPanelText(panel.action)}</div>`; }
     (panel.dynamicItems || []).forEach((item) => {
       if (!(item.text || "").trim()) return;
       hasContent = true;
       if (item.type === "sfx") {
-        html += `<div class="sce-view-sfx-row"><span class="sce-view-sfx-label">효과음</span><span class="sce-view-sfx-text">${formatPanelText(item.text)}</span></div>`;
+        html += `<div class="sce-view-sfx-row"><span class="sce-view-sfx-label">효과음</span><span class="sce-view-sfx-text" data-copy="${escapeAttr(item.text)}">${formatPanelText(item.text)}</span></div>`;
         return;
       }
       const ch = chars.find((c) => c.id === item.charId);
@@ -1092,9 +1292,9 @@
       if (item.isThought) body = "（" + body + "）";
       else if (!item.isNarration) body = "“" + body + "”";
       const textCls = item.isNarration ? " narration" : item.isThought ? " thought" : "";
-      html += `<div class="sce-view-dialogue-row"><span class="sce-view-char-name"${nameStyle}>${name}</span><span class="sce-view-dlg-text${textCls}"><span class="sce-view-dlg-hl" style="background:${highlightBg(item.color || "#eff6ff")}">${body}</span></span></div>`;
+      html += `<div class="sce-view-dialogue-row" data-copy="${escapeAttr(item.text)}"><span class="sce-view-char-name"${nameStyle}>${name}</span><span class="sce-view-dlg-text${textCls}"><span class="sce-view-dlg-hl" style="background:${highlightBg(item.color || "#eff6ff")}">${body}</span></span></div>`;
     });
-    if (panel.notes) { hasContent = true; html += `<div class="sce-view-notes">* ${formatPanelText(panel.notes)}</div>`; }
+    if (panel.notes) { hasContent = true; html += `<div class="sce-view-notes" data-copy="${escapeAttr(panel.notes)}">* ${formatPanelText(panel.notes)}</div>`; }
     if (!hasContent) html += `<div class="sce-view-notes" style="opacity:0.4">빈 컷</div>`;
     return html;
   }
@@ -1122,7 +1322,11 @@
   }
 
   function bindScenarioDyn(item, chars) {
-    item.querySelector(".sce-dyn-del").onclick = () => item.remove();
+    item.querySelector(".sce-dyn-del").onclick = () => {
+      const panelEl = item.closest(".sce-panel");
+      item.remove();
+      if (panelEl) writeScenarioPanel(panelEl);
+    };
     const sel = item.querySelector(".sce-dyn-char-select");
     if (sel) sel.onchange = () => {
       sel.dataset.charId = sel.value;
@@ -1150,14 +1354,31 @@
     };
   }
 
+  function applyScenarioPanel(page, panel, el, { saved = false, fit = false } = {}) {
+    const data = readScenarioPanel(el);
+    if (!saved) delete data.isSaved;
+    Object.assign(panel, data);
+    if (saved) panel.isSaved = true;
+    if (panel.type === "나레이션" && (saved || fit)) fitNarrationSize(panel);
+    if (panel.spread && !findSpreadPair(page.id)) panel.spread = false;
+    if (fit && panel.spread) fitSpreadPanel(panel, page.id);
+  }
+
+  function writeScenarioPanel(el) {
+    if (!el?.classList.contains("editing")) return;
+    const page = state.pages.find((p) => p.id === el.dataset.page);
+    const panel = page && page.panels.find((p) => p.id === el.dataset.panel);
+    if (!panel) return;
+    applyScenarioPanel(page, panel, el);
+    scheduleAutoSave();
+  }
+
   function saveScenarioPanel(el) {
     if (!el.classList.contains("editing")) return;
     const page = state.pages.find((p) => p.id === el.dataset.page);
     const panel = page && page.panels.find((p) => p.id === el.dataset.panel);
     if (!panel) return;
-    Object.assign(panel, readScenarioPanel(el));
-    if (panel.spread && !findSpreadPair(page.id)) panel.spread = false;
-    if (panel.spread) fitSpreadPanel(panel, page.id);
+    applyScenarioPanel(page, panel, el, { saved: true, fit: true });
     const chars = currentProject()?.characters || [];
     let cutNum = 1;
     outer: for (const pg of state.pages) {
@@ -1168,11 +1389,13 @@
     }
     el.querySelector(".sce-view").innerHTML = scenarioViewHtml(panel, chars, cutNum);
     el.classList.remove("editing");
+    persistLiveChapter();
     scheduleAutoSave();
   }
 
   function renderScenario() {
     const body = $("sceBody");
+    const keepScroll = body ? body.scrollTop : 0;
     const chars = currentProject()?.characters || [];
     body.classList.toggle("show-cut-nums", $("sceCutNumCheck").checked);
     body.classList.toggle("hide-cut-types", !$("sceCutTypeCheck").checked);
@@ -1187,6 +1410,7 @@
             <button type="button" data-sce-down title="아래로">▼</button>
           </div>
           <div class="sce-panel-hover-bar">
+            <button type="button" data-sce-copy>복사</button>
             <button type="button" data-sce-edit>편집</button>
             <button type="button" class="sce-del-panel-btn" data-sce-del>삭제</button>
           </div>
@@ -1198,6 +1422,7 @@
                 <option value="열린 컷">열린 컷</option>
                 <option value="회상 컷">회상 컷</option>
                 <option value="강조 컷">강조 컷</option>
+                <option value="나레이션">나레이션</option>
               </select>
               <button class="sce-edit-save-btn" type="button" data-sce-save>저장</button>
             </div>
@@ -1225,6 +1450,7 @@
           </div>
           <div class="sce-page-actions">
             <button type="button" data-sce-add="${page.id}">＋ 컷</button>
+            <button type="button" data-sce-paste="${page.id}">붙여넣기</button>
             <button type="button" class="sce-del-page-btn" data-sce-delpage="${page.id}">쪽 삭제</button>
           </div>
         </div>
@@ -1237,6 +1463,8 @@
       const panel = page.panels.find((p) => p.id === el.dataset.panel);
       el.querySelector(".sce-panel-type-select").value = panel.type || "";
       el.querySelectorAll(".sce-dyn-item").forEach((item) => bindScenarioDyn(item, chars));
+      el.querySelector("[data-sce-copy]").onclick = (e) => { e.stopPropagation(); copySelectedCut(page.id, panel.id); };
+      bindCopyables(el.querySelector(".sce-view"));
       el.querySelector("[data-sce-edit]").onclick = (e) => {
         e.stopPropagation();
         body.querySelectorAll(".sce-panel.editing").forEach((other) => { if (other !== el) saveScenarioPanel(other); });
@@ -1262,8 +1490,17 @@
           const item = wrap.firstElementChild;
           bindScenarioDyn(item, chars);
           list.appendChild(item);
+          writeScenarioPanel(el);
           item.querySelector("textarea").focus();
         };
+      });
+      el.addEventListener("input", () => writeScenarioPanel(el));
+      el.addEventListener("change", (e) => {
+        writeScenarioPanel(el);
+        if (e.target.classList?.contains("sce-panel-type-select") && panel.type === "나레이션") {
+          fitNarrationSize(panel);
+          applyPanelLayers();
+        }
       });
     });
     body.querySelectorAll(".sce-page-header").forEach((header) => {
@@ -1282,6 +1519,11 @@
       readScenarioDom();
       movePage(btn.dataset.scePageDown, 1);
     });
+    body.querySelectorAll("[data-sce-paste]").forEach((btn) => btn.onclick = (e) => {
+      e.stopPropagation();
+      readScenarioDom();
+      pasteCut(btn.dataset.scePaste);
+    });
     body.querySelectorAll("[data-sce-add]").forEach((btn) => btn.onclick = (e) => {
       e.stopPropagation();
       readScenarioDom();
@@ -1293,6 +1535,7 @@
       deletePage(btn.dataset.sceDelpage);
     });
     bindScenarioDrag(body);
+    if (body) body.scrollTop = keepScroll;
   }
 
   function scenarioPanelLocation(pageId, panelId) {
@@ -1506,7 +1749,7 @@
     body.querySelectorAll(".sce-panel.editing").forEach((el) => {
       const page = state.pages.find((p) => p.id === el.dataset.page);
       const panel = page && page.panels.find((p) => p.id === el.dataset.panel);
-      if (panel) Object.assign(panel, readScenarioPanel(el));
+      if (panel) applyScenarioPanel(page, panel, el, { fit: true });
     });
   }
 
@@ -1522,6 +1765,7 @@
   }
 
   function setMode(mode) {
+    rememberScroll();
     persistLiveChapter();
     state.mode = mode;
     $("workspace").style.display = mode === "conti" ? "" : "none";
@@ -1530,6 +1774,8 @@
     $("topMenu").style.display = mode === "scenario" ? "none" : "";
     if (mode === "scenario") renderScenario();
     else renderPages(true);
+    recallScroll();
+    scheduleAutoSave();
   }
 
   function renderDialogueList() {
@@ -1673,6 +1919,16 @@
     state.pages.forEach((page) => {
       const container = document.querySelector(`.page-wrapper[data-page-id="${page.id}"] .panel-container`);
       if (!container) return;
+      const layered = [...document.querySelectorAll(`.spread-panel-layer .panel[data-spread-owner="${page.id}"]`)];
+      if (layered.length) {
+        layered.filter((el) => !el.classList.contains("panel-spread")).forEach((src) => {
+          const clone = src.cloneNode(true);
+          clone.classList.add("spread-export-clone");
+          clone.style.left = ((parseFloat(src.style.left) || 0) - (parseFloat(src.dataset.spreadOffsetX) || 0)) + "px";
+          clone.style.clipPath = "";
+          container.appendChild(clone);
+        });
+      }
       panelsForExportPage(page).filter((p) => p.spread).forEach((panel) => {
         const src = document.querySelector(`.spread-panel-layer .panel[data-panel-id="${panel.id}"]`)
           || document.querySelector(`.panel[data-panel-id="${panel.id}"]`);
@@ -1683,6 +1939,7 @@
         clone.style.top = panel.top + "px";
         clone.style.width = panel.width + "px";
         clone.style.height = panel.height + "px";
+        clone.style.clipPath = "";
         container.appendChild(clone);
       });
     });
@@ -1837,15 +2094,32 @@
     $("addProjectBtn").onclick = () => addProject();
     $("openSettingsBtn").onclick = () => $("settingsModal").classList.add("show");
     $("saveAllBtn").onclick = () => {
-      document.querySelectorAll(".panel").forEach((el) => {
-        const pageId = el.closest(".page-wrapper").dataset.pageId;
-        if (el.querySelector(".save-btn").style.display !== "none") savePanelFromDom(pageId, el.dataset.panelId, el);
-      });
+      snapshot();
+      if (state.mode === "scenario") {
+        document.querySelectorAll(".sce-panel.editing").forEach((el) => saveScenarioPanel(el));
+      } else if (contiDomReadable()) {
+        document.querySelectorAll(".panel").forEach((el) => {
+          if (el.classList.contains("spread-export-clone")) return;
+          if (el.querySelector(".save-btn")?.style.display === "none") return;
+          const pageId = panelPageIdFromEl(el);
+          const panel = findPanel(pageId, el.dataset.panelId);
+          if (!panel) return;
+          Object.assign(panel, readPanelDom(el), { isSaved: true });
+          if (panel.spread && !findSpreadPair(pageId)) {
+            panel.spread = false;
+            toast("펼침 컷은 마주 보는 두 쪽이 있을 때 사용할 수 있습니다.", "error");
+          }
+          if (panel.spread) fitSpreadPanel(panel, pageId);
+        });
+      }
+      persistLiveChapter({ sync: false });
+      refreshEditorView(true);
+      scheduleAutoSave();
       toast("저장했습니다.", "success");
     };
     $("dialogueBtn").onclick = () => { $("dialoguePanel").classList.add("open"); renderDialogueList(); };
     $("closeDialogueBtn").onclick = () => $("dialoguePanel").classList.remove("open");
-    $("searchBtn").onclick = () => { $("searchPanel").classList.add("open"); $("searchInput").focus(); };
+    $("searchBtn").onclick = () => { persistLiveChapter(); $("searchPanel").classList.add("open"); $("searchInput").focus(); performSearch(); };
     $("closeSearchBtn").onclick = () => $("searchPanel").classList.remove("open");
     $("searchInput").oninput = performSearch;
     $("modeToggleBtn").onclick = () => setMode(state.mode === "conti" ? "scenario" : "conti");
@@ -2053,27 +2327,22 @@
       if (ctrl && e.code === "KeyF") { e.preventDefault(); $("searchBtn").click(); return; }
       if (ctrl && e.shiftKey && e.code === "KeyS") { e.preventDefault(); $("exportHtmlBtn").click(); return; }
       if (ctrl && e.code === "KeyC" && !inInput && state.activePanel) {
-        const panel = findPanel(state.activePanel.pageId, state.activePanel.panelId);
-        state.copied = { data: clonePanel(panel), cut: false };
-        toast("컷을 복사했습니다.");
+        e.preventDefault();
+        copySelectedCut(state.activePanel.pageId, state.activePanel.panelId);
+        return;
       }
       if (ctrl && e.code === "KeyX" && !inInput && state.activePanel) {
+        e.preventDefault();
         const panel = findPanel(state.activePanel.pageId, state.activePanel.panelId);
+        if (!panel) return;
         state.copied = { data: clonePanel(panel), cut: true, from: { ...state.activePanel } };
         toast("컷을 잘라냈습니다.");
+        return;
       }
       if (ctrl && e.code === "KeyV" && !inInput && state.copied) {
-        const page = state.pages.find((p) => p.id === (state.lastPageId || state.pages[0].id));
-        snapshot();
-        const np = clonePanel(state.copied.data);
-        np.id = uid(); np.left += 16; np.top += 16;
-        page.panels.push(np);
-        if (state.copied.cut && state.copied.from) {
-          const src = state.pages.find((p) => p.id === state.copied.from.pageId);
-          if (src) src.panels = src.panels.filter((p) => p.id !== state.copied.from.panelId);
-          state.copied = null;
-        }
-        renderPages();
+        e.preventDefault();
+        pasteCut(state.lastPageId || state.activePanel?.pageId);
+        return;
       }
       if (inInput) return;
       if (e.key === "Escape") {
