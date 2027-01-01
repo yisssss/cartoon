@@ -706,13 +706,18 @@
     if (val === "강조 컷") el.classList.add("type-emphasis");
   }
 
+  function refreshEditorView() {
+    if (state.mode === "scenario") renderScenario();
+    else renderPages();
+  }
+
   function addPanel(pageId) {
     snapshot();
     const page = state.pages.find((p) => p.id === pageId);
     if (!page) return;
     const offset = (page.panels.length * 18) % 80;
     page.panels.push(emptyPanel(offset));
-    renderPages();
+    refreshEditorView();
     scheduleAutoSave();
   }
 
@@ -721,7 +726,8 @@
     const page = state.pages.find((p) => p.id === pageId);
     if (!page) return;
     page.panels = page.panels.filter((p) => p.id !== panelId);
-    renderPages();
+    if (state.activePanel?.panelId === panelId) state.activePanel = null;
+    refreshEditorView();
     scheduleAutoSave();
   }
 
@@ -758,7 +764,7 @@
   function addPages(count) {
     snapshot();
     for (let i = 0; i < count; i++) state.pages.push({ id: uid(), panels: [] });
-    renderPages();
+    refreshEditorView();
     scheduleAutoSave();
   }
   function insertAfter(pageId) {
@@ -791,7 +797,8 @@
     if (j < 0 || j >= state.pages.length) return;
     snapshot();
     [state.pages[i], state.pages[j]] = [state.pages[j], state.pages[i]];
-    renderPages();
+    if (state.mode === "scenario") renderScenarioKeepScroll();
+    else renderPages();
     scheduleAutoSave();
   }
   function deletePage(pageId) {
@@ -799,7 +806,8 @@
     if (!confirm("이 쪽을 삭제할까요?")) return;
     snapshot();
     state.pages = state.pages.filter((p) => p.id !== pageId);
-    renderPages();
+    if (state.activePanel?.pageId === pageId) state.activePanel = null;
+    refreshEditorView();
     scheduleAutoSave();
   }
 
@@ -1022,6 +1030,11 @@
       const panels = page.panels.map((panel) => {
         const n = seq++;
         return `<div class="sce-panel" data-page="${page.id}" data-panel="${panel.id}">
+          <div class="sce-panel-order">
+            <span class="sce-panel-drag-handle" title="끌어서 순서 바꾸기" draggable="true">☰</span>
+            <button type="button" data-sce-up title="위로">▲</button>
+            <button type="button" data-sce-down title="아래로">▼</button>
+          </div>
           <div class="sce-panel-hover-bar">
             <button type="button" data-sce-edit>편집</button>
             <button type="button" class="sce-del-panel-btn" data-sce-del>삭제</button>
@@ -1050,7 +1063,14 @@
       }).join("") || `<div class="sce-page-empty">컷이 없습니다. ＋ 컷 버튼으로 추가하세요.</div>`;
       return `<div class="sce-page" data-page="${page.id}">
         <div class="sce-page-header">
-          <div class="sce-page-title"><span class="sce-fold-icon">▼</span> ${pageIdx + 1}쪽</div>
+          <div class="sce-page-title">
+            <span class="sce-page-drag-handle" title="끌어서 쪽 순서 바꾸기" draggable="true">☰</span>
+            <span class="sce-fold-icon">▼</span> ${pageIdx + 1}쪽
+            <span class="sce-page-order">
+              <button type="button" data-sce-page-up="${page.id}" title="쪽을 위로" ${pageIdx === 0 ? "disabled" : ""}>▲</button>
+              <button type="button" data-sce-page-down="${page.id}" title="쪽을 아래로" ${pageIdx === state.pages.length - 1 ? "disabled" : ""}>▼</button>
+            </span>
+          </div>
           <div class="sce-page-actions">
             <button type="button" data-sce-add="${page.id}">＋ 컷</button>
             <button type="button" class="sce-del-page-btn" data-sce-delpage="${page.id}">쪽 삭제</button>
@@ -1065,13 +1085,23 @@
       const panel = page.panels.find((p) => p.id === el.dataset.panel);
       el.querySelector(".sce-panel-type-select").value = panel.type || "";
       el.querySelectorAll(".sce-dyn-item").forEach((item) => bindScenarioDyn(item, chars));
-      el.querySelector("[data-sce-edit]").onclick = () => {
+      el.querySelector("[data-sce-edit]").onclick = (e) => {
+        e.stopPropagation();
         body.querySelectorAll(".sce-panel.editing").forEach((other) => { if (other !== el) saveScenarioPanel(other); });
         el.classList.add("editing");
         el.querySelector(".sce-edit textarea")?.focus();
       };
-      el.querySelector("[data-sce-del]").onclick = () => { readScenarioDom(); removePanel(page.id, panel.id); renderScenario(); };
+      el.querySelector("[data-sce-del]").onclick = (e) => { e.stopPropagation(); readScenarioDom(); removePanel(page.id, panel.id); };
+      el.querySelector(".sce-panel-order")?.addEventListener("click", (e) => e.stopPropagation());
       el.querySelector("[data-sce-save]").onclick = () => { snapshot(); saveScenarioPanel(el); };
+      el.querySelector("[data-sce-up]").onclick = (e) => { e.stopPropagation(); moveScenarioPanel(page.id, panel.id, -1); };
+      el.querySelector("[data-sce-down]").onclick = (e) => { e.stopPropagation(); moveScenarioPanel(page.id, panel.id, 1); };
+      el.onclick = () => { state.activePanel = { pageId: page.id, panelId: panel.id }; state.lastPageId = page.id; markScenarioActive(); };
+      if (state.activePanel && state.activePanel.panelId === panel.id) el.classList.add("active");
+      const upBtn = el.querySelector("[data-sce-up]");
+      const downBtn = el.querySelector("[data-sce-down]");
+      upBtn.disabled = !canMoveScenarioPanel(page.id, panel.id, -1);
+      downBtn.disabled = !canMoveScenarioPanel(page.id, panel.id, 1);
       el.querySelectorAll("[data-add-dyn]").forEach((btn) => {
         btn.onclick = () => {
           const list = el.querySelector(".sce-dyn-list");
@@ -1086,21 +1116,235 @@
     });
     body.querySelectorAll(".sce-page-header").forEach((header) => {
       header.onclick = (e) => {
-        if (e.target.closest("button")) return;
+        if (e.target.closest("button, .sce-page-drag-handle")) return;
         header.closest(".sce-page").classList.toggle("folded");
       };
+    });
+    body.querySelectorAll("[data-sce-page-up]").forEach((btn) => btn.onclick = (e) => {
+      e.stopPropagation();
+      readScenarioDom();
+      movePage(btn.dataset.scePageUp, -1);
+    });
+    body.querySelectorAll("[data-sce-page-down]").forEach((btn) => btn.onclick = (e) => {
+      e.stopPropagation();
+      readScenarioDom();
+      movePage(btn.dataset.scePageDown, 1);
     });
     body.querySelectorAll("[data-sce-add]").forEach((btn) => btn.onclick = (e) => {
       e.stopPropagation();
       readScenarioDom();
       addPanel(btn.dataset.sceAdd);
-      renderScenario();
     });
     body.querySelectorAll("[data-sce-delpage]").forEach((btn) => btn.onclick = (e) => {
       e.stopPropagation();
       readScenarioDom();
       deletePage(btn.dataset.sceDelpage);
-      renderScenario();
+    });
+    bindScenarioDrag(body);
+  }
+
+  function scenarioPanelLocation(pageId, panelId) {
+    const pageIdx = state.pages.findIndex((p) => p.id === pageId);
+    if (pageIdx < 0) return null;
+    const panelIdx = state.pages[pageIdx].panels.findIndex((p) => p.id === panelId);
+    if (panelIdx < 0) return null;
+    return { pageIdx, panelIdx };
+  }
+
+  function canMoveScenarioPanel(pageId, panelId, dir) {
+    const loc = scenarioPanelLocation(pageId, panelId);
+    if (!loc) return false;
+    if (dir < 0) return loc.panelIdx > 0 || loc.pageIdx > 0;
+    return loc.panelIdx < state.pages[loc.pageIdx].panels.length - 1 || loc.pageIdx < state.pages.length - 1;
+  }
+
+  function renderScenarioKeepScroll() {
+    const body = $("sceBody");
+    const scrollTop = body ? body.scrollTop : 0;
+    renderScenario();
+    if (body) body.scrollTop = scrollTop;
+  }
+
+  function markScenarioActive() {
+    document.querySelectorAll(".sce-panel.active").forEach((el) => el.classList.remove("active"));
+    if (!state.activePanel) return;
+    document.querySelector(`.sce-panel[data-panel="${state.activePanel.panelId}"]`)?.classList.add("active");
+  }
+
+  function selectAdjacentScenarioPanel(dir) {
+    const flat = [];
+    state.pages.forEach((page) => page.panels.forEach((panel) => flat.push({ pageId: page.id, panelId: panel.id })));
+    if (!flat.length) return;
+    let i = state.activePanel ? flat.findIndex((p) => p.panelId === state.activePanel.panelId) : -1;
+    i = clamp((i < 0 ? (dir > 0 ? -1 : flat.length) : i) + dir, 0, flat.length - 1);
+    state.activePanel = flat[i];
+    state.lastPageId = flat[i].pageId;
+    markScenarioActive();
+    document.querySelector(`.sce-panel[data-panel="${flat[i].panelId}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  function moveScenarioPanel(pageId, panelId, dir) {
+    if (!canMoveScenarioPanel(pageId, panelId, dir)) return;
+    readScenarioDom();
+    snapshot();
+    const loc = scenarioPanelLocation(pageId, panelId);
+    const page = state.pages[loc.pageIdx];
+    if (dir < 0) {
+      if (loc.panelIdx > 0) {
+        [page.panels[loc.panelIdx - 1], page.panels[loc.panelIdx]] = [page.panels[loc.panelIdx], page.panels[loc.panelIdx - 1]];
+      } else {
+        const [moved] = page.panels.splice(loc.panelIdx, 1);
+        state.pages[loc.pageIdx - 1].panels.push(moved);
+        state.activePanel = { pageId: state.pages[loc.pageIdx - 1].id, panelId };
+      }
+    } else if (loc.panelIdx < page.panels.length - 1) {
+      [page.panels[loc.panelIdx + 1], page.panels[loc.panelIdx]] = [page.panels[loc.panelIdx], page.panels[loc.panelIdx + 1]];
+    } else {
+      const [moved] = page.panels.splice(loc.panelIdx, 1);
+      state.pages[loc.pageIdx + 1].panels.unshift(moved);
+      state.activePanel = { pageId: state.pages[loc.pageIdx + 1].id, panelId };
+    }
+    persistLiveChapter();
+    scheduleAutoSave();
+    renderScenarioKeepScroll();
+    document.querySelector(`.sce-panel[data-panel="${panelId}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  function moveScenarioPanelTo(srcPageId, srcPanelId, dstPageId, dstIndex) {
+    readScenarioDom();
+    const src = scenarioPanelLocation(srcPageId, srcPanelId);
+    const dstPage = state.pages.find((p) => p.id === dstPageId);
+    if (!src || !dstPage) return;
+    if (srcPageId === dstPageId && (src.panelIdx === dstIndex || src.panelIdx + 1 === dstIndex)) return;
+    snapshot();
+    const [moved] = state.pages[src.pageIdx].panels.splice(src.panelIdx, 1);
+    let insertIdx = dstIndex;
+    if (srcPageId === dstPageId && src.panelIdx < dstIndex) insertIdx--;
+    insertIdx = clamp(insertIdx, 0, dstPage.panels.length);
+    dstPage.panels.splice(insertIdx, 0, moved);
+    state.activePanel = { pageId: dstPageId, panelId: srcPanelId };
+    persistLiveChapter();
+    scheduleAutoSave();
+    renderScenarioKeepScroll();
+  }
+
+  function bindScenarioDrag(body) {
+    let dragged = null;
+    body.querySelectorAll(".sce-panel-drag-handle").forEach((handle) => {
+      handle.addEventListener("dragstart", (e) => {
+        const panel = handle.closest(".sce-panel");
+        if (!panel || panel.classList.contains("editing")) { e.preventDefault(); return; }
+        dragged = panel;
+        panel.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", panel.dataset.panel);
+      });
+      handle.addEventListener("dragend", () => {
+        body.querySelectorAll(".dragging, .drag-over-top, .drag-over-bottom").forEach((el) => {
+          el.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
+        });
+        body.querySelectorAll(".drag-over-empty").forEach((el) => el.classList.remove("drag-over-empty"));
+        dragged = null;
+      });
+    });
+    body.querySelectorAll(".sce-panel").forEach((panel) => {
+      panel.addEventListener("dragover", (e) => {
+        if (!dragged || dragged === panel) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const rect = panel.getBoundingClientRect();
+        panel.classList.toggle("drag-over-top", e.clientY < rect.top + rect.height / 2);
+        panel.classList.toggle("drag-over-bottom", e.clientY >= rect.top + rect.height / 2);
+      });
+      panel.addEventListener("dragleave", () => panel.classList.remove("drag-over-top", "drag-over-bottom"));
+      panel.addEventListener("drop", (e) => {
+        if (!dragged || dragged === panel) return;
+        e.preventDefault();
+        const rect = panel.getBoundingClientRect();
+        const dstPage = state.pages.find((p) => p.id === panel.dataset.page);
+        const dstIdx = dstPage.panels.findIndex((p) => p.id === panel.dataset.panel);
+        const insertIdx = e.clientY >= rect.top + rect.height / 2 ? dstIdx + 1 : dstIdx;
+        moveScenarioPanelTo(dragged.dataset.page, dragged.dataset.panel, panel.dataset.page, insertIdx);
+      });
+    });
+    body.querySelectorAll(".sce-page-body").forEach((pageBody) => {
+      pageBody.addEventListener("dragover", (e) => {
+        if (!dragged || e.target.closest(".sce-panel")) return;
+        e.preventDefault();
+        pageBody.classList.add("drag-over-empty");
+      });
+      pageBody.addEventListener("dragleave", (e) => {
+        if (!pageBody.contains(e.relatedTarget)) pageBody.classList.remove("drag-over-empty");
+      });
+      pageBody.addEventListener("drop", (e) => {
+        if (!dragged || e.target.closest(".sce-panel")) return;
+        e.preventDefault();
+        const pageId = pageBody.closest(".sce-page").dataset.page;
+        const dstPage = state.pages.find((p) => p.id === pageId);
+        moveScenarioPanelTo(dragged.dataset.page, dragged.dataset.panel, pageId, dstPage.panels.length);
+      });
+    });
+    bindScenarioPageDrag(body);
+  }
+
+  function moveScenarioPageTo(srcPageId, dstPageId, placeAfter) {
+    if (!srcPageId || srcPageId === dstPageId) return;
+    readScenarioDom();
+    snapshot();
+    const from = state.pages.findIndex((p) => p.id === srcPageId);
+    if (from < 0) return;
+    const [moved] = state.pages.splice(from, 1);
+    let to = state.pages.findIndex((p) => p.id === dstPageId);
+    if (to < 0) {
+      state.pages.splice(from, 0, moved);
+      return;
+    }
+    if (placeAfter) to++;
+    state.pages.splice(to, 0, moved);
+    persistLiveChapter();
+    scheduleAutoSave();
+    renderScenarioKeepScroll();
+    document.querySelector(`.sce-page[data-page="${srcPageId}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  function bindScenarioPageDrag(body) {
+    let draggedPage = null;
+    body.querySelectorAll(".sce-page-drag-handle").forEach((handle) => {
+      handle.addEventListener("dragstart", (e) => {
+        const page = handle.closest(".sce-page");
+        if (!page) { e.preventDefault(); return; }
+        draggedPage = page;
+        page.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", page.dataset.page);
+        e.stopPropagation();
+      });
+      handle.addEventListener("dragend", () => {
+        body.querySelectorAll(".sce-page.dragging, .sce-page.drag-over-top, .sce-page.drag-over-bottom").forEach((el) => {
+          el.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
+        });
+        draggedPage = null;
+      });
+    });
+    body.querySelectorAll(".sce-page").forEach((page) => {
+      page.addEventListener("dragover", (e) => {
+        if (!draggedPage || draggedPage === page) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const rect = page.getBoundingClientRect();
+        page.classList.toggle("drag-over-top", e.clientY < rect.top + rect.height / 2);
+        page.classList.toggle("drag-over-bottom", e.clientY >= rect.top + rect.height / 2);
+      });
+      page.addEventListener("dragleave", (e) => {
+        if (!page.contains(e.relatedTarget)) page.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+      page.addEventListener("drop", (e) => {
+        if (!draggedPage || draggedPage === page) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = page.getBoundingClientRect();
+        moveScenarioPageTo(draggedPage.dataset.page, page.dataset.page, e.clientY >= rect.top + rect.height / 2);
+      });
     });
   }
 
@@ -1407,7 +1651,7 @@
       loadAll(JSON.parse(raw));
       e.target.value = "";
     };
-    $("sceAddPageBtn").onclick = () => { readScenarioDom(); addPages(1); renderScenario(); };
+    $("sceAddPageBtn").onclick = () => { readScenarioDom(); addPages(1); };
     $("sceCutNumCheck").onchange = () => $("sceBody").classList.toggle("show-cut-nums", $("sceCutNumCheck").checked);
     $("sceCutTypeCheck").onchange = () => $("sceBody").classList.toggle("hide-cut-types", !$("sceCutTypeCheck").checked);
     $("exportScenarioHtmlBtn").onclick = exportScenarioHtml;
@@ -1604,6 +1848,20 @@
       }
       if (e.code === "ArrowUp" || e.code === "ArrowDown") {
         e.preventDefault();
+        if (state.mode === "scenario") {
+          const dir = e.code === "ArrowDown" ? 1 : -1;
+          if (e.altKey && e.shiftKey && state.lastPageId) {
+            readScenarioDom();
+            movePage(state.lastPageId, dir);
+            return;
+          }
+          if (e.altKey && state.activePanel) {
+            moveScenarioPanel(state.activePanel.pageId, state.activePanel.panelId, dir);
+            return;
+          }
+          selectAdjacentScenarioPanel(dir);
+          return;
+        }
         const ids = state.pages.map((p) => p.id);
         let i = Math.max(0, ids.indexOf(state.lastPageId));
         i = clamp(i + (e.code === "ArrowDown" ? 1 : -1), 0, ids.length - 1);

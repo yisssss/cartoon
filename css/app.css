@@ -340,10 +340,26 @@ textarea { resize: vertical; min-height: 40px; }
   padding: 12px 0 8px; cursor: pointer; user-select: none; gap: 8px;
   border-bottom: 2px solid #ced4da; margin-bottom: 16px;
 }
+.sce-page { border-radius: 4px; }
+.sce-page.dragging { opacity: 0.4; }
+.sce-page.drag-over-top { box-shadow: 0 -3px 0 0 var(--accent); }
+.sce-page.drag-over-bottom { box-shadow: 0 3px 0 0 var(--accent); }
 .sce-page-title {
   font-weight: 900; font-size: 0.82em; color: var(--text-main);
   display: flex; align-items: center; gap: 6px; letter-spacing: 0.5px;
 }
+.sce-page-order { display: flex; gap: 3px; align-items: center; }
+.sce-page-order button, .sce-page-drag-handle {
+  width: 22px; height: 22px; padding: 0; border-radius: 4px; border: 1px solid var(--border);
+  background: #fff; color: var(--text-muted); font-size: 0.68em; font-weight: 700;
+  cursor: pointer; line-height: 20px;
+}
+.sce-page-order button:hover:not(:disabled) { border-color: var(--theme-primary); color: var(--theme-primary); }
+.sce-page-order button:disabled { opacity: 0.35; cursor: default; }
+.sce-page-drag-handle {
+  cursor: grab; user-select: none; display: inline-flex; align-items: center; justify-content: center;
+}
+.sce-page-drag-handle:active { cursor: grabbing; }
 .sce-page-title .sce-fold-icon { font-size: 0.7em; color: var(--text-muted); transition: transform 0.2s; }
 .sce-page.folded .sce-fold-icon { transform: rotate(-90deg); }
 .sce-page.folded .sce-page-body { display: none; }
@@ -358,15 +374,34 @@ textarea { resize: vertical; min-height: 40px; }
 .sce-page-body { padding: 0 0 24px; display: flex; flex-direction: column; }
 .sce-page-empty { text-align: center; color: var(--text-muted); font-size: 0.85em; padding: 24px 0; font-style: italic; }
 
-.sce-panel { position: relative; padding: 0 0 4px; border-radius: 4px; margin-top: 10px; }
+.sce-panel { position: relative; padding: 0 0 4px 78px; border-radius: 4px; margin-top: 10px; }
 .sce-page-body > .sce-panel:first-child { margin-top: 0; }
+.sce-panel.dragging { opacity: 0.35; }
+.sce-panel.drag-over-top { box-shadow: 0 -3px 0 0 var(--accent); }
+.sce-panel.drag-over-bottom { box-shadow: 0 3px 0 0 var(--accent); }
+.sce-page-body.drag-over-empty {
+  outline: 2px dashed var(--accent); outline-offset: 4px; border-radius: 6px;
+}
 .sce-view-badge-line { min-height: 20px; line-height: 20px; }
+.sce-panel-order {
+  position: absolute; left: 0; top: 0; display: flex; gap: 3px; z-index: 4;
+}
+.sce-panel-order button, .sce-panel-drag-handle {
+  width: 22px; height: 22px; padding: 0; border-radius: 4px; border: 1px solid var(--border);
+  background: #fff; color: var(--text-muted); font-size: 0.68em; font-weight: 700;
+  cursor: pointer; line-height: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+}
+.sce-panel-order button:hover:not(:disabled) { border-color: var(--theme-primary); color: var(--theme-primary); }
+.sce-panel-order button:disabled { opacity: 0.35; cursor: default; }
+.sce-panel-drag-handle { cursor: grab; user-select: none; display: inline-flex; align-items: center; justify-content: center; }
+.sce-panel-drag-handle:active { cursor: grabbing; }
+.sce-panel.editing .sce-panel-order { display: none; }
 .sce-panel-hover-bar {
   position: absolute; top: 0; right: 0; display: flex; gap: 4px; padding: 4px 6px;
   opacity: 0; transition: opacity 0.15s; z-index: 5; pointer-events: none;
 }
 .sce-panel:hover .sce-panel-hover-bar { opacity: 1; pointer-events: auto; }
-.sce-panel:hover { background: rgba(0,0,0,0.015); }
+.sce-panel:hover, .sce-panel.active { background: rgba(0,0,0,0.015); }
 .sce-panel-hover-bar button {
   padding: 2px 8px; border-radius: 4px; border: 1px solid var(--border);
   background: #fff; font-size: 0.7em; cursor: pointer; color: var(--text-muted);
@@ -472,6 +507,7 @@ textarea { resize: vertical; min-height: 40px; }
 .sce-dyn-add-btns button:hover { border-color: var(--theme-primary); color: var(--theme-primary); }
 @media (max-width: 600px) {
   .sce-body { padding: 16px; }
+  .sce-panel { padding-left: 0; padding-top: 26px; }
   .sce-view-dialogue-row, .sce-view-sfx-row { padding-left: 8px; }
 }
 
