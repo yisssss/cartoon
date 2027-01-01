@@ -223,11 +223,22 @@
     });
   }
 
+  function applyPanelLayers() {
+    let z = 10;
+    state.pages.forEach((page) => {
+      page.panels.forEach((panel) => {
+        panel.zIndex = z++;
+      });
+    });
+    state.z = z;
+  }
+
   function persistLiveChapter() {
     const ch = currentChapter();
     if (!ch) return;
     if (state.mode === "scenario") readScenarioDom();
     else syncPanelsFromDom();
+    applyPanelLayers();
     ch.pages = state.pages.map((page) => ({ id: page.id, panels: page.panels.map(clonePanel) }));
     ch.binding = $("bindingSelect").value;
     ch.firstPageMode = $("firstPageSelect").value;
@@ -489,6 +500,7 @@
 
   function renderPages(skipSync) {
     if (!skipSync && state.mode === "conti") syncPanelsFromDom();
+    applyPanelLayers();
     const ws = $("workspace");
     const binding = currentProject()?.binding || $("bindingSelect").value;
     ws.innerHTML = "";
@@ -833,8 +845,6 @@
     el.classList.add("panel-selected");
     state.activePanel = { pageId: page.id, panelId: panel.id };
     state.lastPageId = page.id;
-    panel.zIndex = ++state.z;
-    el.style.zIndex = panel.zIndex;
     const scale = currentScale();
     const spreadPair = findSpreadPair(page.id);
     if (spreadPair) {
